@@ -1,10 +1,14 @@
 #include "Expressions/PrismExpression_FloodFill.h"
-#include "PrismTransforms.h"
+#include "PrismFullImage.h"
 void UPrismExpression_FloodFill::Evaluate(FTG_EvaluationContext* InContext)
 {
     Super::Evaluate(InContext);
     if (!Input) { Output = FTG_Texture::GetBlack(); return; }
-    FPrismOpSettings Settings;
-    Settings.Radius = FMath::Clamp(Radius, 1, 24); Settings.Threshold = FMath::Clamp(Threshold,0.0f,1.0f);
-    Output = FPrismTransforms::Create(EPrismOp::FloodFill, InContext->Cycle, Output.GetBufferDescriptor(), Input, Settings, InContext->TargetId);
+    FPrismFullImageSettings Settings;
+    Settings.Threshold = FMath::Clamp(Threshold, 0.0f, 1.0f);
+    Settings.bEightConnected = bEightConnected;
+    Settings.Seed = Seed;
+    Settings.Channel = static_cast<EPrismRegionChannel>(Channel);
+    Output = FPrismFullImageTransform::Create(InContext->Cycle, Input, EPrismFullImageOp::FloodFill,
+        Settings, InContext->TargetId);
 }

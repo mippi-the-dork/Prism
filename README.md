@@ -2,7 +2,7 @@
 
 Prism expands Unreal Engine's TextureGraph with a searchable reusable-graph library and native procedural processing nodes. It does not replace or modify TextureGraph or change existing graph assets.
 
-**Version:** 0.1.0-alpha.11 — Unreal Engine 5.8.x, editor-only, source distribution.
+**Development package:** 0.1.0-alpha.19 — Unreal Engine 5.8.x, editor-only, source distribution.
 
 ## Install
 
@@ -117,3 +117,8 @@ This build remains **experimental**. Test registration and reference geometry ar
 ## Function assets
 
 Use **Content Browser → Add → Texture → Prism → Prism Function** to create a reusable graph registration directly, or select a TextureGraph and use **Tools → Prism Library → Register Selected**. Each Prism Function points to exactly one TextureGraph; the library browser displays all registered functions.
+
+
+## Alpha 19 — Full-image integration
+
+Prism Distance Transform and Flood Fill now use an asynchronous whole-image processing job rather than the bounded/local shader approximations. This is a CPU-backed TextureGraph job that combines tiles and publishes float RGBA output. It is **not** GPU-only and needs in-editor readback and downstream evaluation verification. See `Docs/ALPHA19_FULL_IMAGE_INTEGRATION.md` for exact behavior, tests and performance limitations.

@@ -841,3 +841,61 @@ bool FPrismSamplerMapsTest::RunTest(const FString& Parameters)
     return true;
 }
 #endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "PrismFullImage.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageDistanceTest,
+    "Prism.FullImage.DistancePixelOutput",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageDistanceTest::RunTest(const FString& Parameters)
+{
+    // Test the very same full-image processor called by the TextureGraph asynchronous job.
+    TArray<FLinearColor> Pixels;
+    Pixels.Init(FLinearColor::Black, 64 * 64);
+    Pixels[32 * 64 + 32] = FLinearColor::White;
+    FPrismFullImageSettings Settings;
+    TArray<FLinearColor> Output;
+    TestTrue(TEXT("Exact signed output"), FPrismFullImageProcessor::Process(
+        Pixels, 64, 64, EPrismFullImageOp::SignedDistance, Settings, Output));
+    if (Output.Num() != 4096) return false;
+    TestTrue(TEXT("Foreground positive relative to boundary"), Output[32 * 64 + 32].R > 0.5f);
+    TestTrue(TEXT("Far background more negative than near background"),
+        Output[0].R < Output[32 * 64 + 33].R);
+    TestTrue(TEXT("Distance exceeds old 24-pixel cap"), Output[0].R < 0.30f);
+    TestTrue(TEXT("Exact unsigned output"), FPrismFullImageProcessor::Process(
+        Pixels, 64, 64, EPrismFullImageOp::UnsignedDistance, Settings, Output));
+    TestTrue(TEXT("Unsigned values nonnegative"), Output[0].R >= 0.0f);
+    TestTrue(TEXT("Unsigned values expand from boundary"), Output[0].R > Output[32 * 64 + 32].R);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageFloodFillTest,
+    "Prism.FullImage.FloodFillPixelOutput",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageFloodFillTest::RunTest(const FString& Parameters)
+{
+    // One connected island crosses an imaginary tile split between columns 3 and 4.
+    // The second island must receive a different stable region ID.
+    const int32 W = 8, H = 3;
+    TArray<FLinearColor> Pixels;
+    Pixels.Init(FLinearColor::Black, W * H);
+    for (int32 X = 2; X <= 5; ++X) Pixels[W + X] = FLinearColor::White;
+    Pixels[2 * W] = FLinearColor::White;
+    FPrismFullImageSettings Settings;
+    Settings.Channel = EPrismRegionChannel::NormalizedIndex;
+    TArray<FLinearColor> Output;
+    TestTrue(TEXT("Full connected-region output"), FPrismFullImageProcessor::Process(
+        Pixels, W, H, EPrismFullImageOp::FloodFill, Settings, Output));
+    if (Output.Num() != W * H) return false;
+    TestEqual(TEXT("Island crosses tile boundary with identical ID"), Output[W + 3].R, Output[W + 4].R);
+    TestNotEqual(TEXT("Disconnected island differs"), Output[2 * W].R, Output[W + 3].R);
+    TestEqual(TEXT("Background zero"), Output[0].R, 0.0f);
+    Settings.Channel = EPrismRegionChannel::RandomGrayscale;
+    Settings.Seed = 99;
+    TestTrue(TEXT("Stable random output"), FPrismFullImageProcessor::Process(
+        Pixels, W, H, EPrismFullImageOp::FloodFill, Settings, Output));
+    TestEqual(TEXT("Same island same random number"), Output[W + 2].R, Output[W + 5].R);
+    return true;
+}
+#endif

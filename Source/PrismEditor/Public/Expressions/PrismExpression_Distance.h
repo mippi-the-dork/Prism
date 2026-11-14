@@ -3,19 +3,26 @@
 #include "Expressions/TG_Expression.h"
 #include "TG_Texture.h"
 #include "PrismExpression_Distance.generated.h"
-/** Distance to the nearest opposite threshold class; search limited to 24 px. Output 0.5 at edges, positive inside. */
-UCLASS(meta=(DisplayName="Prism Distance (Bounded)"))
+
+UENUM()
+enum class EPrismDistanceMode : uint8
+{
+    Signed UMETA(DisplayName="Signed (0.5 = Boundary)"),
+    Unsigned UMETA(DisplayName="Unsigned (0 = Boundary)")
+};
+
+/** Exact full-image Euclidean distance. Reads the complete image asynchronously; GPU readback required. */
+UCLASS(meta=(DisplayName="Prism Distance Transform"))
 class PRISMEDITOR_API UPrismExpression_Distance : public UTG_Expression
 {
     GENERATED_BODY()
 public:
     TG_DECLARE_EXPRESSION(TG_Category::Filter);
     UPROPERTY(meta=(TGType="TG_Input", PinDisplayName="")) FTG_Texture Input;
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=NoCategory, meta=(TGType="TG_Setting", ClampMin="1", ClampMax="24", UIMin="1", UIMax="24")) int32 Radius = 8;
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=NoCategory, meta=(TGType="TG_Setting", ClampMin="0", ClampMax="1")) float Threshold = 0.5f;
+    UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Setting", ClampMin="0", ClampMax="1")) float Threshold = 0.5f;
+    UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Setting")) EPrismDistanceMode Mode = EPrismDistanceMode::Signed;
     UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Output", PinDisplayName="")) FTG_Texture Output;
-
-    virtual FTG_Name GetDefaultName() const override { return TEXT("Prism Distance (Bounded)"); }
-    virtual FText GetTooltipText() const override { return FText::FromString(TEXT("Distance to the nearest opposite threshold class; search limited to 24 px. Output 0.5 at edges, positive inside.")); }
+    virtual FTG_Name GetDefaultName() const override { return TEXT("Prism Distance Transform"); }
+    virtual FText GetTooltipText() const override { return FText::FromString(TEXT("Full-image Euclidean distance, globally correct across TextureGraph tiles. Output is normalized by image diagonal. GPU readback is required.")); }
     virtual void Evaluate(FTG_EvaluationContext* InContext) override;
 };
