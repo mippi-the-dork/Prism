@@ -42,6 +42,11 @@
 #include "Expressions/PrismExpression_GradientGenerator.h"
 #include "Expressions/PrismExpression_CurveGenerator.h"
 #include "PrismImageAlgorithms.h"
+#include "PrismFullImage.h"
+#include "TextureGraphEngine.h"
+#include "Data/Blobber.h"
+#include "Data/RawBuffer.h"
+#include "Device/Mem/Device_Mem.h"
 #if WITH_DEV_AUTOMATION_TESTS
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismRegionDerivativesTest, "Prism.Algorithms.RegionDerivedChannelsCPU",
@@ -851,10 +856,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageDistanceTest,
 bool FPrismFullImageDistanceTest::RunTest(const FString& Parameters)
 {
     // Test the very same full-image processor called by the TextureGraph asynchronous job.
+    // Use the old diagonal-sized visualization range to check distances beyond 24px.
     TArray<FLinearColor> Pixels;
     Pixels.Init(FLinearColor::Black, 64 * 64);
     Pixels[32 * 64 + 32] = FLinearColor::White;
     FPrismFullImageSettings Settings;
+    Settings.DistanceRangePixels = FMath::Sqrt(64.0f * 64.0f * 2.0f);
     TArray<FLinearColor> Output;
     TestTrue(TEXT("Exact signed output"), FPrismFullImageProcessor::Process(
         Pixels, 64, 64, EPrismFullImageOp::SignedDistance, Settings, Output));
@@ -896,6 +903,92 @@ bool FPrismFullImageFloodFillTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Stable random output"), FPrismFullImageProcessor::Process(
         Pixels, W, H, EPrismFullImageOp::FloodFill, Settings, Output));
     TestEqual(TEXT("Same island same random number"), Output[W + 2].R, Output[W + 5].R);
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageGuardTest,
+    "Prism.FullImage.ImageSizeGuards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageGuardTest::RunTest(const FString& Parameters)
+{
+    TestTrue(TEXT("Valid 256x256 RGBA input"), FPrismFullImageProcessor::IsSupportedImage(256, 256, 4));
+    TestTrue(TEXT("Valid grayscale input"), FPrismFullImageProcessor::IsSupportedImage(512, 512, 1));
+    TestFalse(TEXT("Zero dimension rejected"), FPrismFullImageProcessor::IsSupportedImage(0, 256, 4));
+    TestFalse(TEXT("Negative dimension rejected"), FPrismFullImageProcessor::IsSupportedImage(-1, 256, 4));
+    TestFalse(TEXT("Oversized input rejected"), FPrismFullImageProcessor::IsSupportedImage(8192, 8192, 4));
+    TestFalse(TEXT("Missing channels rejected"), FPrismFullImageProcessor::IsSupportedImage(256, 256, 0));
+    TestFalse(TEXT("More than RGBA rejected"), FPrismFullImageProcessor::IsSupportedImage(256, 256, 5));
+    TArray<FLinearColor> Source, Output;
+    Source.Init(FLinearColor::Black, 4);
+    FPrismFullImageSettings Settings;
+    TestFalse(TEXT("Processor rejects mismatched pixel buffers"),
+        FPrismFullImageProcessor::Process(Source, 3, 3,
+            EPrismFullImageOp::SignedDistance, Settings, Output));
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImagePrivateBufferTest,
+    "Prism.FullImage.PrivateOutputBlobIdentity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImagePrivateBufferTest::RunTest(const FString& Parameters)
+{
+    // Identical output bytes are common when a parameter changes without
+    // crossing the binary mask threshold. They must not alias a cached FX blob.
+    BufferDescriptor Desc(2, 2, 4, BufferFormat::Float);
+    Desc.Name = TEXT("Prism_PrivacyRegression");
+    auto MakeOutput = [&Desc]() -> BlobRef
+    {
+        constexpr size_t ByteCount = 4 * sizeof(FLinearColor);
+        uint8* Bytes = new uint8[ByteCount];
+        FMemory::Memzero(Bytes, ByteCount);
+        RawBufferPtr Raw = std::make_shared<RawBuffer>(Bytes, ByteCount, Desc);
+        return TextureGraphEngine::GetBlobber()->Create(
+            Device_Mem::Get()->Create(Raw), /*NoCache=*/true);
+    };
+    BlobRef A = MakeOutput();
+    BlobRef B = MakeOutput();
+    TestTrue(TEXT("First transient output exists"), A.get() != nullptr);
+    TestTrue(TEXT("Second transient output exists"), B.get() != nullptr);
+    if (!A.get() || !B.get()) return false;
+    TestTrue(TEXT("Repeated identical outputs use distinct blob objects"), A.get() != B.get());
+    TestTrue(TEXT("First output stays on memory device before transfer"),
+        A->GetBufferRef() && A->GetBufferRef()->GetOwnerDevice() == Device_Mem::Get());
+    TestTrue(TEXT("Second output stays on memory device before transfer"),
+        B->GetBufferRef() && B->GetBufferRef()->GetOwnerDevice() == Device_Mem::Get());
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismDistanceRangeTest,
+    "Prism.FullImage.DistanceRangeAndHardMask",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismDistanceRangeTest::RunTest(const FString& Parameters)
+{
+    // A hard-edged shape: changing threshold within (0,1) does not change classification.
+    TArray<FLinearColor> Pixels;
+    Pixels.Init(FLinearColor::Black, 64 * 64);
+    for (int32 Y=16; Y<48; ++Y)
+        for (int32 X=16; X<48; ++X)
+            Pixels[Y*64+X] = FLinearColor::White;
+    FPrismFullImageSettings S;
+    S.DistanceRangePixels = 16.f;
+    TArray<FLinearColor> First, Repeated, Wide;
+    S.Threshold = 0.1f;
+    TestTrue(TEXT("First exact SDF"), FPrismFullImageProcessor::Process(Pixels,64,64,EPrismFullImageOp::SignedDistance,S,First));
+    S.Threshold = 0.9f;
+    TestTrue(TEXT("Same binary mask at higher threshold"), FPrismFullImageProcessor::Process(Pixels,64,64,EPrismFullImageOp::SignedDistance,S,Repeated));
+    if(First.Num()!=4096 || Repeated.Num()!=4096) return false;
+    TestEqual(TEXT("Hard-mask threshold does not change SDF"),First[32*64+32].R,Repeated[32*64+32].R);
+    TestTrue(TEXT("Inside is lighter than outside"),First[32*64+32].R > First[0].R);
+    S.DistanceRangePixels = 256.f;
+    TestTrue(TEXT("Wide visual distance range"), FPrismFullImageProcessor::Process(Pixels,64,64,EPrismFullImageOp::SignedDistance,S,Wide));
+    if(Wide.Num()!=4096) return false;
+    TestTrue(TEXT("Smaller range gives stronger contrast"),FMath::Abs(First[32*64+32].R-.5f) > FMath::Abs(Wide[32*64+32].R-.5f));
     return true;
 }
 #endif

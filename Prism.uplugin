@@ -1,7 +1,7 @@
 {
   "FileVersion": 3,
-  "Version": 19,
-  "VersionName": "0.1.0-alpha.19",
+  "Version": 26,
+  "VersionName": "0.1.0-alpha.26",
   "FriendlyName": "Prism",
   "Description": "An extensible procedural texture authoring library for Unreal Engine TextureGraph.",
   "Category": "Editor",

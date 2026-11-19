@@ -10,6 +10,7 @@ enum class EPrismFullImageOp : uint8 { SignedDistance, UnsignedDistance, FloodFi
 struct FPrismFullImageSettings
 {
     float Threshold = 0.5f;
+    float DistanceRangePixels = 128.0f; // Signed: 0.5 +/- distance / (2 * range); unsigned: distance / range.
     bool bEightConnected = false;
     int32 Seed = 0;
     EPrismRegionChannel Channel = EPrismRegionChannel::RandomGrayscale;
@@ -19,6 +20,7 @@ struct FPrismFullImageSettings
 class PRISMEDITOR_API FPrismFullImageProcessor
 {
 public:
+    static bool IsSupportedImage(int32 Width, int32 Height, int32 ChannelCount);
     static bool Process(const TArray<FLinearColor>& Source, int32 Width, int32 Height,
         EPrismFullImageOp Op, const FPrismFullImageSettings& Settings, TArray<FLinearColor>& Output);
 };
