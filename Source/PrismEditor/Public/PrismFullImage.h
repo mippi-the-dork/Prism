@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "PrismImageAlgorithms.h"
+#include "PrismMaskChannel.h"
 #include "Data/TiledBlob.h"
 #include "Model/Mix/MixUpdateCycle.h"
 
@@ -10,6 +11,8 @@ enum class EPrismFullImageOp : uint8 { SignedDistance, UnsignedDistance, FloodFi
 struct FPrismFullImageSettings
 {
     float Threshold = 0.5f;
+    EPrismMaskChannel MaskChannel = EPrismMaskChannel::Luminance;
+    bool bInvertMask = false;
     float DistanceRangePixels = 128.0f; // Signed: 0.5 +/- distance / (2 * range); unsigned: distance / range.
     bool bEightConnected = false;
     int32 Seed = 0;

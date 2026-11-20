@@ -34,8 +34,17 @@ bool FPrismFullImageProcessor::Process(const TArray<FLinearColor>& Source, int32
     for (int32 Index = 0; Index < Source.Num(); ++Index)
     {
         const FLinearColor& C = Source[Index];
-        const float Luma = C.R * 0.2126f + C.G * 0.7152f + C.B * 0.0722f;
-        Mask[Index] = (Luma >= Settings.Threshold) ? 1 : 0;
+        float MaskValue = 0.0f;
+        switch (Settings.MaskChannel)
+        {
+        case EPrismMaskChannel::Red: MaskValue = C.R; break;
+        case EPrismMaskChannel::Green: MaskValue = C.G; break;
+        case EPrismMaskChannel::Blue: MaskValue = C.B; break;
+        case EPrismMaskChannel::Alpha: MaskValue = C.A; break;
+        default: MaskValue = C.R * 0.2126f + C.G * 0.7152f + C.B * 0.0722f; break;
+        }
+        const bool bForeground = FMath::IsFinite(MaskValue) && MaskValue >= Settings.Threshold;
+        Mask[Index] = (bForeground != Settings.bInvertMask) ? 1 : 0;
     }
     TArray<float> Values;
     if (Op == EPrismFullImageOp::FloodFill)
@@ -81,11 +90,17 @@ class FPrismFullImageJob final : public Job
     // readback continuation on an arbitrary worker thread.
     AsyncInt PublishOnGameThread(RawBufferPtr Readback, bool bReadbackSucceeded)
     {
+        // Keep the native job alive for every continuation, including callbacks which
+        // execute after EndNative() notifies JobBatch::OnJobDone(). That notification
+        // can release the batch's last owning reference during downstream evaluation.
+        // Capturing only `this` in those callbacks risks use-after-free.
+        const JobPtr JobLifetime = RunInfo.ThisJob.lock();
+        checkf(JobLifetime.get() == this, TEXT("Prism full-image task must be owned by its active TextureGraph batch"));
         return cti::make_continuable<int32>(
-            [this, Readback = MoveTemp(Readback), bReadbackSucceeded](auto&& Completion) mutable
+            [this, JobLifetime, Readback = MoveTemp(Readback), bReadbackSucceeded](auto&& Completion) mutable
             {
                 AsyncTask(ENamedThreads::GameThread,
-                    [this, Readback = MoveTemp(Readback), bReadbackSucceeded,
+                    [this, JobLifetime, Readback = MoveTemp(Readback), bReadbackSucceeded,
                      Completion = std::forward<decltype(Completion)>(Completion)]() mutable
                     {
                         check(IsInGameThread());
@@ -93,7 +108,7 @@ class FPrismFullImageJob final : public Job
                         // owns a UTexture. Never resolve Result to a Device_Mem blob: the
                         // preview's FNodeViewer::GetTextureFromBuffer asserts on its TexPtr.
                         // Both success and fallback finish via the same job-finalization path.
-                        auto Finish = [this, Completion = MoveTemp(Completion)](
+                        auto Finish = [this, JobLifetime, Completion = MoveTemp(Completion)](
                             BlobRef ReadyBlob, bool bSuccess) mutable
                         {
                             check(IsInGameThread());
@@ -110,8 +125,10 @@ class FPrismFullImageJob final : public Job
                                 Result->CopyResolveLateBound(TextureHelper::GetBlack());
                                 bSuccess = false;
                             }
+                            UE_LOG(LogPrismFullImage, Display,
+                                TEXT("Stage=FinalizingJob JobId=%lld"), GetJobId());
                             EndNative().then(
-                                [this, bSuccess, Completion = MoveTemp(Completion)](JobResultPtr) mutable
+                                [this, JobLifetime, bSuccess, Completion = MoveTemp(Completion)](JobResultPtr) mutable
                                 {
                                     UE_LOG(LogPrismFullImage, Display,
                                         TEXT("Stage=JobComplete Success=%d"), bSuccess ? 1 : 0);
@@ -152,9 +169,10 @@ class FPrismFullImageJob final : public Job
                                         MaxOutput = FMath::Max(MaxOutput, C.R);
                                     }
                                     UE_LOG(LogPrismFullImage, Display,
-                                        TEXT("Stage=CPUProcessed Pixels=%d InputLuma=[%.4f,%.4f] Output=[%.4f,%.4f] Threshold=%.4f RangePx=%.1f"),
+                                        TEXT("Stage=CPUProcessed Pixels=%d InputLuma=[%.4f,%.4f] Output=[%.4f,%.4f] Threshold=%.4f RangePx=%.1f MaskChannel=%d Invert=%d"),
                                         Processed.Num(), MinInput, MaxInput, MinOutput, MaxOutput,
-                                        Settings.Threshold, Settings.DistanceRangePixels);
+                                        Settings.Threshold, Settings.DistanceRangePixels,
+                                        int32(Settings.MaskChannel), Settings.bInvertMask ? 1 : 0);
                                     BufferDescriptor OutDesc(Desc.Width, Desc.Height, 4, BufferFormat::Float);
                                     OutDesc.Name = TEXT("Prism_FullImage_Output");
                                     const size_t ByteCount = size_t(Processed.Num()) * sizeof(FLinearColor);
@@ -246,11 +264,16 @@ protected:
     virtual cti::continuable<int32> ExecAsync(ENamedThreads::Type ExecThread,
         ENamedThreads::Type ReturnThread) override
     {
-        UE_LOG(LogPrismFullImage, Display, TEXT("Stage=JobStarted"));
+        const JobPtr JobLifetime = RunInfo.ThisJob.lock();
+        checkf(JobLifetime.get() == this, TEXT("Prism full-image job lost its TextureGraph batch ownership"));
+        UE_LOG(LogPrismFullImage, Display,
+            TEXT("Stage=JobStarted JobId=%lld Source=%p SourceFinal=%d SourceSize=%ux%u"),
+            GetJobId(), Source.get(), Source && Source->IsFinalised() ? 1 : 0,
+            Source ? Source->GetWidth() : 0, Source ? Source->GetHeight() : 0);
         if (!Source)
             return PublishOnGameThread(nullptr, false);
         return Job::BeginNative(RunInfo)
-            .then([this](int32)
+            .then([this, JobLifetime](int32)
             {
                 UE_LOG(LogPrismFullImage, Display, TEXT("Stage=AwaitingCombinedInput"));
                 return Source->OnFinalise();
@@ -258,12 +281,12 @@ protected:
             // TextureGraph DeviceBuffer::Raw() asserts IsInGameThread(). OnFinalise()
             // can complete on a worker/render thread; do not invoke Raw() from that
             // continuation without first switching back to the game thread.
-            .then([this](const Blob*)
+            .then([this, JobLifetime](const Blob*)
             {
                 UE_LOG(LogPrismFullImage, Display, TEXT("Stage=InputFinalised"));
                 return PromiseUtil::OnGameThread();
             })
-            .then([this](int32) -> AsyncRawBufferPtr
+            .then([this, JobLifetime](int32) -> AsyncRawBufferPtr
             {
                 check(IsInGameThread());
                 UE_LOG(LogPrismFullImage, Display, TEXT("Stage=ReadbackGameThread"));
@@ -272,11 +295,11 @@ protected:
                 UE_LOG(LogPrismFullImage, Display, TEXT("Stage=ReadbackRequested"));
                 return Source->GetTile(0, 0)->Raw();
             })
-            .then([this](RawBufferPtr Raw)
+            .then([this, JobLifetime](RawBufferPtr Raw)
             {
                 return PublishOnGameThread(MoveTemp(Raw), true);
             })
-            .fail([this](std::exception_ptr)
+            .fail([this, JobLifetime](std::exception_ptr)
             {
                 UE_LOG(LogPrismFullImage, Error,
                     TEXT("Stage=AsyncException; publishing fallback on game thread"));
@@ -298,6 +321,8 @@ TiledBlobPtr FPrismFullImageTransform::Create(MixUpdateCyclePtr Cycle, TiledBlob
     // Every processing setting participates in the job hash/caching identity.
     FullImageJob->AddArg(WithUnbounded(ARG_INT(int32(Op), "PrismMode")));
     FullImageJob->AddArg(WithUnbounded(ARG_FLOAT(Settings.Threshold, "PrismThreshold")));
+    FullImageJob->AddArg(WithUnbounded(ARG_INT(int32(Settings.MaskChannel), "PrismMaskChannel")));
+    FullImageJob->AddArg(WithUnbounded(ARG_BOOL(Settings.bInvertMask, "PrismInvertMask")));
     FullImageJob->AddArg(WithUnbounded(ARG_FLOAT(Settings.DistanceRangePixels, "PrismDistanceRangePx")));
     FullImageJob->AddArg(WithUnbounded(ARG_BOOL(Settings.bEightConnected, "PrismConnectivity")));
     FullImageJob->AddArg(WithUnbounded(ARG_INT(int32(Settings.Channel), "PrismRegionChannel")));

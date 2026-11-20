@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "Expressions/TG_Expression.h"
 #include "TG_Texture.h"
+#include "PrismMaskChannel.h"
 #include "PrismExpression_FloodFill.generated.h"
 
 UENUM()
@@ -29,6 +30,8 @@ public:
     TG_DECLARE_EXPRESSION(TG_Category::Filter);
     UPROPERTY(meta=(TGType="TG_Input", PinDisplayName="")) FTG_Texture Input;
     UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Setting", ClampMin="0", ClampMax="1")) float Threshold = 0.5f;
+    UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Setting")) EPrismMaskChannel MaskChannel = EPrismMaskChannel::Luminance;
+    UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Setting")) bool bInvertMask = false;
     UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Setting")) bool bEightConnected = false;
     UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Setting")) EPrismFloodFillChannel Channel = EPrismFloodFillChannel::RandomGrayscale;
     UPROPERTY(EditAnywhere, Category=NoCategory, meta=(TGType="TG_Setting")) int32 Seed = 0;

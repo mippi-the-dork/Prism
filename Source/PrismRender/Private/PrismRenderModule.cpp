@@ -10,7 +10,15 @@ public:
         const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("Prism"));
         if (Plugin.IsValid())
         {
-            AddShaderSourceDirectoryMapping(TEXT("/Plugin/Prism"), FPaths::Combine(Plugin->GetBaseDir(), TEXT("Shaders")));
+            const FString ShaderDirectory = FPaths::Combine(Plugin->GetBaseDir(), TEXT("Shaders"));
+            if (FPaths::DirectoryExists(ShaderDirectory))
+            {
+                AddShaderSourceDirectoryMapping(TEXT("/Plugin/Prism"), ShaderDirectory);
+            }
+            else
+            {
+                UE_LOG(LogTemp, Error, TEXT("Prism shader directory is missing: %s. Prism shader operations will be unavailable."), *ShaderDirectory);
+            }
         }
     }
 };

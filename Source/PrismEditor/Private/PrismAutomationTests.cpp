@@ -992,3 +992,124 @@ bool FPrismDistanceRangeTest::RunTest(const FString& Parameters)
     return true;
 }
 #endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageMaskChannelsTest,
+    "Prism.FullImage.MaskChannelsAndInversion",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageMaskChannelsTest::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 9;
+    TArray<FLinearColor> Pixels;
+    Pixels.Init(FLinearColor(0, 0, 0, 0), W * W);
+    Pixels[4 * W + 4] = FLinearColor(1, 0, 0, 0);
+    Pixels[2 * W + 2] = FLinearColor(0, 0, 0, 1);
+
+    FPrismFullImageSettings S;
+    S.Threshold = 0.5f;
+    S.DistanceRangePixels = 8.f;
+    S.MaskChannel = EPrismMaskChannel::Red;
+    TArray<FLinearColor> Red, Alpha, Inverted;
+    TestTrue(TEXT("Red-channel SDF"), FPrismFullImageProcessor::Process(
+        Pixels, W, W, EPrismFullImageOp::SignedDistance, S, Red));
+    S.MaskChannel = EPrismMaskChannel::Alpha;
+    TestTrue(TEXT("Alpha-channel SDF"), FPrismFullImageProcessor::Process(
+        Pixels, W, W, EPrismFullImageOp::SignedDistance, S, Alpha));
+    S.MaskChannel = EPrismMaskChannel::Red;
+    S.bInvertMask = true;
+    TestTrue(TEXT("Inverted-red SDF"), FPrismFullImageProcessor::Process(
+        Pixels, W, W, EPrismFullImageOp::SignedDistance, S, Inverted));
+    if (Red.Num() != W * W || Alpha.Num() != W * W || Inverted.Num() != W * W) return false;
+    TestTrue(TEXT("Red center inside"), Red[4 * W + 4].R > 0.5f);
+    TestTrue(TEXT("Alpha center outside"), Alpha[4 * W + 4].R < 0.5f);
+    TestTrue(TEXT("Alpha corner mark inside"), Alpha[2 * W + 2].R > 0.5f);
+    TestTrue(TEXT("Red center inverted to outside"), Inverted[4 * W + 4].R < 0.5f);
+    TestTrue(TEXT("Inverted red background inside"), Inverted[0].R > 0.5f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageColorChannelTest,
+    "Prism.FullImage.IndividualColorMaskChannels",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageColorChannelTest::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 9;
+    TArray<FLinearColor> Pixels;
+    Pixels.Init(FLinearColor(0, 0, 0, 1), W * W);
+    Pixels[4 * W + 4] = FLinearColor(0, 1, 0, 1);
+    FPrismFullImageSettings S;
+    S.Threshold = 0.5f;
+    S.DistanceRangePixels = 8.f;
+    TArray<FLinearColor> Output;
+    S.MaskChannel = EPrismMaskChannel::Green;
+    TestTrue(TEXT("Green channel accepted"), FPrismFullImageProcessor::Process(
+        Pixels, W, W, EPrismFullImageOp::SignedDistance, S, Output));
+    if (Output.Num() != W * W) return false;
+    TestTrue(TEXT("Green center inside"), Output[4 * W + 4].R > 0.5f);
+    S.MaskChannel = EPrismMaskChannel::Blue;
+    TestTrue(TEXT("Blue channel accepted"), FPrismFullImageProcessor::Process(
+        Pixels, W, W, EPrismFullImageOp::SignedDistance, S, Output));
+    if (Output.Num() != W * W) return false;
+    TestTrue(TEXT("Blue center is not foreground"), Output[4 * W + 4].R <= 0.5f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImagePixelChainTest,
+    "Prism.FullImage.ChainedPixelConsumptionCPU",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImagePixelChainTest::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 32;
+    TArray<FLinearColor> Pixels;
+    Pixels.Init(FLinearColor::Black, W * W);
+    for (int32 Y = 8; Y < 24; ++Y)
+        for (int32 X = 8; X < 24; ++X)
+            Pixels[Y * W + X] = FLinearColor::White;
+    FPrismFullImageSettings S;
+    S.DistanceRangePixels = 12.f;
+    TArray<FLinearColor> SDF, Regions;
+    TestTrue(TEXT("Generate full-image signed distance"), FPrismFullImageProcessor::Process(
+        Pixels, W, W, EPrismFullImageOp::SignedDistance, S, SDF));
+    if (SDF.Num() != W * W) return false;
+    // This is a pixel/format interoperability check. It does not exercise
+    // TextureGraph's GPU scheduler or downstream graph connections.
+    S.Threshold = 0.5f;
+    TestTrue(TEXT("Another full-image node consumes SDF output"), FPrismFullImageProcessor::Process(
+        SDF, W, W, EPrismFullImageOp::FloodFill, S, Regions));
+    TestEqual(TEXT("Chained output is full resolution"), Regions.Num(), W * W);
+    bool bAllFinite = true;
+    for (const FLinearColor& Color : Regions)
+    {
+        bAllFinite &= FMath::IsFinite(Color.R) && FMath::IsFinite(Color.G) &&
+            FMath::IsFinite(Color.B) && FMath::IsFinite(Color.A);
+    }
+    TestTrue(TEXT("All downstream pixels are finite"), bAllFinite);
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageMaskReflectedSettingsTest,
+    "Prism.Nodes.FullImage.MaskSettingsReflected",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageMaskReflectedSettingsTest::RunTest(const FString& Parameters)
+{
+    const UPrismExpression_Distance* Distance = GetDefault<UPrismExpression_Distance>();
+    const UPrismExpression_FloodFill* FloodFill = GetDefault<UPrismExpression_FloodFill>();
+    TestNotNull(TEXT("Distance MaskChannel reflected"),
+        UPrismExpression_Distance::StaticClass()->FindPropertyByName(TEXT("MaskChannel")));
+    TestNotNull(TEXT("Distance bInvertMask reflected"),
+        UPrismExpression_Distance::StaticClass()->FindPropertyByName(TEXT("bInvertMask")));
+    TestNotNull(TEXT("FloodFill MaskChannel reflected"),
+        UPrismExpression_FloodFill::StaticClass()->FindPropertyByName(TEXT("MaskChannel")));
+    TestNotNull(TEXT("FloodFill bInvertMask reflected"),
+        UPrismExpression_FloodFill::StaticClass()->FindPropertyByName(TEXT("bInvertMask")));
+    TestTrue(TEXT("Distance defaults to RGB luminance"),
+        Distance->MaskChannel == EPrismMaskChannel::Luminance);
+    TestTrue(TEXT("FloodFill defaults to RGB luminance"),
+        FloodFill->MaskChannel == EPrismMaskChannel::Luminance);
+    TestFalse(TEXT("Distance does not invert by default"), Distance->bInvertMask);
+    TestFalse(TEXT("FloodFill does not invert by default"), FloodFill->bInvertMask);
+    return true;
+}
+#endif
