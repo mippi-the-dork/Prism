@@ -33,7 +33,18 @@ enum class EPrismRegionChannel : uint8
     CentroidX,
     CentroidY,
     BoundingBoxWidth,
-    BoundingBoxHeight
+    BoundingBoxHeight,
+    BoundingBoxFillRatio,
+    AspectRatio,
+    PerimeterNormalized,
+    Compactness,
+    DistanceToCentroid,
+    RadialGradient,
+    RandomColor,
+    RegionBoundary,
+    RegionInterior,
+    TouchesCanvasEdge,
+    InverseRadialGradient
 };
 
 /** Measurements for one connected component. Pixel coordinates are inclusive. */
@@ -41,6 +52,8 @@ struct FPrismRegionStats
 {
     int32 Label = 0;
     int32 PixelCount = 0;
+    int32 PerimeterEdges = 0;
+    bool bTouchesCanvasEdge = false;
     int32 MinX = 0;
     int32 MinY = 0;
     int32 MaxX = 0;
@@ -63,10 +76,23 @@ public:
     static bool Generate(const TArray<int32>& Labels, int32 Width, int32 Height,
         EPrismRegionChannel Channel, int32 Seed, TArray<float>& OutValues);
 
+    /** RGB output path, used by the Random Color channel; all others remain grayscale. */
+    static bool GenerateColor(const TArray<int32>& Labels, int32 Width, int32 Height,
+        EPrismRegionChannel Channel, int32 Seed, TArray<FLinearColor>& OutColors);
+
     /** Complete CPU reference path: binary mask -> connected regions -> per-region pixels.
      * This remains a CPU reference and is not yet a TextureGraph evaluation node.
      */
     static bool GenerateFromMask(const TArray<uint8>& BinaryMask, int32 Width, int32 Height,
         bool bEightConnected, EPrismRegionChannel Channel, int32 Seed,
-        TArray<float>& OutValues, int32& OutRegionCount);
+        TArray<float>& OutValues, int32& OutRegionCount, int32 MinimumRegionPixels = 1);
+
+    /** Connected-component color output with the same filtering and label policy as GenerateFromMask. */
+    static bool GenerateColorFromMask(const TArray<uint8>& BinaryMask, int32 Width, int32 Height,
+        bool bEightConnected, EPrismRegionChannel Channel, int32 Seed,
+        TArray<FLinearColor>& OutColors, int32& OutRegionCount, int32 MinimumRegionPixels = 1);
+
+    /** Remove components smaller than the requested pixel area and compact IDs in scan order. */
+    static bool FilterSmallRegions(TArray<int32>& InOutLabels, int32 Width, int32 Height,
+        int32 MinimumRegionPixels, int32& OutRegionCount);
 };

@@ -122,3 +122,7 @@ Use **Content Browser → Add → Texture → Prism → Prism Function** to crea
 ## Alpha 19 — Full-image integration
 
 Prism Distance Transform and Flood Fill now use an asynchronous whole-image processing job rather than the bounded/local shader approximations. This is a CPU-backed TextureGraph job that combines tiles and publishes float RGBA output. It is **not** GPU-only and needs in-editor readback and downstream evaluation verification. See `Docs/ALPHA19_FULL_IMAGE_INTEGRATION.md` for exact behavior, tests and performance limitations.
+
+## Flood Fill authoring (Alpha 35)
+
+Flood Fill labels connected mask islands across the **complete** texture, rather than separately per GPU tile. **Include Diagonal Neighbors** controls whether pixels touching only at corners count as one island. **Minimum Region Pixels** filters small isolated noise; default 1 preserves old graphs. The Channel selector includes per-island random grayscale, IDs, positions, gradients, area, centroid and bounding-box measurements, plus fill ratio, aspect ratio, perimeter, compactness, centroid distance and radial gradient. **Seed** affects only Random Grayscale. See [Docs/ALPHA35_FLOOD_FILL_AUTHORING_AND_REGION_DATA.md](Docs/ALPHA35_FLOOD_FILL_AUTHORING_AND_REGION_DATA.md).

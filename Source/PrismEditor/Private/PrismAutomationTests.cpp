@@ -8,6 +8,7 @@
 #include "Expressions/PrismExpression_Curve.h"
 #include "Expressions/PrismExpression_Distance.h"
 #include "Misc/AutomationTest.h"
+#include "HAL/IConsoleManager.h"
 #include "PrismFunction.h"
 #include "PrismFunctionFactory.h"
 #include "AssetDefinition_PrismFunction.h"
@@ -46,6 +47,11 @@
 #include "TextureGraphEngine.h"
 #include "Data/Blobber.h"
 #include "Data/RawBuffer.h"
+#include "TG_Pin.h"
+#include "TG_Node.h"
+#include "TG_Graph.h"
+#include "Expressions/Output/TG_Expression_Output.h"
+#include "Helper/DataUtil.h"
 #include "Device/Mem/Device_Mem.h"
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -940,17 +946,23 @@ bool FPrismFullImagePrivateBufferTest::RunTest(const FString& Parameters)
     // crossing the binary mask threshold. They must not alias a cached FX blob.
     BufferDescriptor Desc(2, 2, 4, BufferFormat::Float);
     Desc.Name = TEXT("Prism_PrivacyRegression");
-    auto MakeOutput = [&Desc]() -> BlobRef
+    auto MakeOutput = [&Desc](int32 Serial) -> BlobRef
     {
         constexpr size_t ByteCount = 4 * sizeof(FLinearColor);
         uint8* Bytes = new uint8[ByteCount];
         FMemory::Memzero(Bytes, ByteCount);
-        RawBufferPtr Raw = std::make_shared<RawBuffer>(Bytes, ByteCount, Desc);
+        // Deliberately distinct private evaluation identities: no second
+        // allocation should replace an earlier device buffer with the same hash.
+        // The payload remains byte-identical, matching the production case.
+        const uint64 Hash = FPrismFullImageProcessor::TileIdentityHash(
+            Bytes, ByteCount, 0, Serial, 2, 2);
+        RawBufferPtr Raw = std::make_shared<RawBuffer>(Bytes, ByteCount, Desc,
+            std::make_shared<CHash>(Hash, true));
         return TextureGraphEngine::GetBlobber()->Create(
             Device_Mem::Get()->Create(Raw), /*NoCache=*/true);
     };
-    BlobRef A = MakeOutput();
-    BlobRef B = MakeOutput();
+    BlobRef A = MakeOutput(0);
+    BlobRef B = MakeOutput(1);
     TestTrue(TEXT("First transient output exists"), A.get() != nullptr);
     TestTrue(TEXT("Second transient output exists"), B.get() != nullptr);
     if (!A.get() || !B.get()) return false;
@@ -1113,3 +1125,1296 @@ bool FPrismFullImageMaskReflectedSettingsTest::RunTest(const FString& Parameters
     return true;
 }
 #endif
+
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageSpatialTiledContractTest,
+    "Prism.FullImage.SpatialTiledOutputContract",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageSpatialTiledContractTest::RunTest(const FString& Parameters)
+{
+    // Native OutputCopy evaluates one shader pass per mix tile. Returning a
+    // single 1024x1024 blob causes it to sample the entire source in each pass.
+    BufferDescriptor Desc(1024, 1024, 4, BufferFormat::Float);
+    Desc.Name = TEXT("Prism_SpatialOutputContract");
+    CHashPtr Hash = std::make_shared<CHash>(DataUtil::Hash_Int32(1024), true);
+    auto Promise = std::make_shared<TiledBlob_Promise>(Desc, 8, 8, Hash);
+    TestFalse(TEXT("Full-image processing output is not a single repeated tile"), Promise->IsSingleBlob());
+    TestEqual(TEXT("Spatial output rows"), int32(Promise->Rows()), 8);
+    TestEqual(TEXT("Spatial output columns"), int32(Promise->Cols()), 8);
+    TestEqual(TEXT("Full output width retained"), int32(Promise->GetWidth()), 1024);
+    TestEqual(TEXT("Full output height retained"), int32(Promise->GetHeight()), 1024);
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageContinuousFieldTest,
+    "Prism.FullImage.GlobalFieldNoTileRepeatsCPU",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageContinuousFieldTest::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 128;
+    TArray<FLinearColor> Pixels;
+    Pixels.Init(FLinearColor::Black, W * W);
+    for (int32 Y = 0; Y < W; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            if (FMath::Square(X - 64) + FMath::Square(Y - 64) <= 400)
+                Pixels[Y * W + X] = FLinearColor::White;
+    FPrismFullImageSettings Settings;
+    Settings.DistanceRangePixels = 32.0f;
+    TArray<FLinearColor> SDF;
+    TestTrue(TEXT("Distance computed globally"), FPrismFullImageProcessor::Process(
+        Pixels, W, W, EPrismFullImageOp::SignedDistance, Settings, SDF));
+    if (SDF.Num() != W * W) return false;
+    // The center of the sole circle is not equivalent to the point one
+    // quarter-image away. A tiled output repeating the circle would break this.
+    TestTrue(TEXT("One foreground center"), SDF[64 * W + 64].R > 0.5f);
+    TestTrue(TEXT("Left quarter is background"), SDF[64 * W + 16].R < 0.5f);
+    TestTrue(TEXT("Right quarter is background"), SDF[64 * W + 112].R < 0.5f);
+    TestTrue(TEXT("Boundary remains at midpoint"),
+        FMath::Abs(SDF[64 * W + 84].R - 0.5f) < 0.04f);
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageSpatialTileCoverageTest,
+    "Prism.FullImage.SpatialTileCoverage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageSpatialTileCoverageTest::RunTest(const FString& Parameters)
+{
+    for (int32 Extent : { 200, 256, 1024, 2048 })
+    {
+        for (int32 NumTiles : { 1, 4, 8 })
+        {
+            int32 LastEnd = 0;
+            int32 Total = 0;
+            for (int32 Tile = 0; Tile < NumTiles; ++Tile)
+            {
+                const FIntPoint Bounds = FPrismFullImageProcessor::TileInterval(Tile, NumTiles, Extent);
+                TestEqual(TEXT("Tile begins where preceding ends"), Bounds.X, LastEnd);
+                TestTrue(TEXT("Non-empty spatial tile"), Bounds.Y > Bounds.X);
+                LastEnd = Bounds.Y;
+                Total += Bounds.Y - Bounds.X;
+            }
+            TestEqual(TEXT("Tiles cover every pixel exactly once"), Total, Extent);
+            TestEqual(TEXT("Last tile reaches image boundary"), LastEnd, Extent);
+        }
+    }
+    const FIntPoint Left = FPrismFullImageProcessor::TileInterval(0, 8, 1024);
+    const FIntPoint Right = FPrismFullImageProcessor::TileInterval(7, 8, 1024);
+    TestEqual(TEXT("First tile starts at zero"), Left.X, 0);
+    TestEqual(TEXT("First tile ends at 128"), Left.Y, 128);
+    TestEqual(TEXT("Last tile starts at 896"), Right.X, 896);
+    TestEqual(TEXT("Last tile ends at 1024"), Right.Y, 1024);
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+// Alpha 35 regression coverage operates on the exact full-image CPU path used by the native job.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodConnectivity35,
+    "Prism.FullImage.FloodFillDiagonalConnectivity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodConnectivity35::RunTest(const FString& Parameters)
+{
+    TArray<uint8> Mask = {1,0,0, 0,1,0, 0,0,0};
+    TArray<float> Output;
+    int32 Regions = -1;
+    TestTrue(TEXT("4-connected label generation"), FPrismRegionData::GenerateFromMask(
+        Mask, 3, 3, false, EPrismRegionChannel::NormalizedIndex, 0, Output, Regions));
+    TestEqual(TEXT("Corner only gives two regions"), Regions, 2);
+    TestNotEqual(TEXT("Separate region IDs"), Output[0], Output[4]);
+    TestTrue(TEXT("8-connected label generation"), FPrismRegionData::GenerateFromMask(
+        Mask, 3, 3, true, EPrismRegionChannel::NormalizedIndex, 0, Output, Regions));
+    TestEqual(TEXT("Corner counts as connected"), Regions, 1);
+    TestEqual(TEXT("One region has same channel"), Output[0], Output[4]);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodMinimumArea35,
+    "Prism.FullImage.FloodFillMinimumRegionPixels",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodMinimumArea35::RunTest(const FString& Parameters)
+{
+    // First island is a single pixel, second island spans three pixels.
+    const TArray<uint8> Mask = {1,0,0,0,1,1, 0,0,0,0,1,0};
+    TArray<float> Output;
+    int32 Regions = -1;
+    TestTrue(TEXT("Min-area filter evaluates"), FPrismRegionData::GenerateFromMask(
+        Mask, 6, 2, false, EPrismRegionChannel::NormalizedIndex, 0, Output, Regions, 2));
+    TestEqual(TEXT("Only larger island remains"), Regions, 1);
+    TestEqual(TEXT("Small island outputs background"), Output[0], 0.0f);
+    TestEqual(TEXT("Remaining region is densely relabeled"), Output[4], 1.0f);
+    TestEqual(TEXT("All pixels in surviving island have same label"), Output[4], Output[10]);
+    TestTrue(TEXT("All regions filtered remains valid"), FPrismRegionData::GenerateFromMask(
+        Mask, 6, 2, false, EPrismRegionChannel::NormalizedIndex, 0, Output, Regions, 4));
+    TestEqual(TEXT("No regions remain"), Regions, 0);
+    TestEqual(TEXT("Empty output black"), Output[4], 0.0f);
+    TestFalse(TEXT("Invalid minimum rejected"), FPrismRegionData::GenerateFromMask(
+        Mask, 6, 2, false, EPrismRegionChannel::NormalizedIndex, 0, Output, Regions, 0));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodMeasurement35,
+    "Prism.Algorithms.FloodFillRegionGeometry",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodMeasurement35::RunTest(const FString& Parameters)
+{
+    // A 2x2 square has area=4, perimeter=8, fill ratio=1, compactness=pi/4.
+    const TArray<int32> Square = {1,1,0, 1,1,0, 0,0,0};
+    TArray<FPrismRegionStats> Stats;
+    TestTrue(TEXT("Measure square"), FPrismRegionData::Measure(Square, 3, 3, Stats));
+    if (Stats.Num() != 2) return false;
+    TestEqual(TEXT("Square 4-edge perimeter"), Stats[1].PerimeterEdges, 8);
+    TArray<float> Values;
+    TestTrue(TEXT("Bounding box fill ratio channel"), FPrismRegionData::Generate(
+        Square, 3, 3, EPrismRegionChannel::BoundingBoxFillRatio, 0, Values));
+    TestEqual(TEXT("Filled square ratio"), Values[0], 1.0f);
+    TestTrue(TEXT("Aspect ratio channel"), FPrismRegionData::Generate(
+        Square, 3, 3, EPrismRegionChannel::AspectRatio, 0, Values));
+    TestTrue(TEXT("Square aspect is 0.5"), FMath::IsNearlyEqual(Values[0], 0.5f));
+    TestTrue(TEXT("Perimeter channel"), FPrismRegionData::Generate(
+        Square, 3, 3, EPrismRegionChannel::PerimeterNormalized, 0, Values));
+    TestTrue(TEXT("Perimeter normalized"), FMath::IsNearlyEqual(Values[0], 8.f/12.f, 0.0001f));
+    TestTrue(TEXT("Compactness channel"), FPrismRegionData::Generate(
+        Square, 3, 3, EPrismRegionChannel::Compactness, 0, Values));
+    TestTrue(TEXT("Compactness pi/4"), FMath::IsNearlyEqual(Values[0], float(UE_PI/4.0), 0.0001f));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodRadial35,
+    "Prism.Algorithms.FloodFillRadialGradients",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodRadial35::RunTest(const FString& Parameters)
+{
+    TArray<int32> Labels;
+    Labels.Init(1, 25); // 5x5 block, pixel-center centroid (2.5,2.5)
+    TArray<float> Values;
+    TestTrue(TEXT("Centroid distance"), FPrismRegionData::Generate(
+        Labels, 5, 5, EPrismRegionChannel::DistanceToCentroid, 0, Values));
+    TestEqual(TEXT("Center centroid distance zero"), Values[12], 0.0f);
+    TestTrue(TEXT("Corner further than neighboring pixel"), Values[0] > Values[6]);
+    TestTrue(TEXT("Radial gradient"), FPrismRegionData::Generate(
+        Labels, 5, 5, EPrismRegionChannel::RadialGradient, 0, Values));
+    TestEqual(TEXT("Center radial gradient zero"), Values[12], 0.0f);
+    TestTrue(TEXT("Corner radial gradient positive"), Values[0] > 0.0f);
+    TestTrue(TEXT("Opposite corners symmetric"), FMath::IsNearlyEqual(Values[0], Values[24]));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodSettings35,
+    "Prism.Nodes.FloodFillAdvancedSettings",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodSettings35::RunTest(const FString& Parameters)
+{
+    const UPrismExpression_FloodFill* Node = GetDefault<UPrismExpression_FloodFill>();
+    const FProperty* Connectivity = UPrismExpression_FloodFill::StaticClass()->FindPropertyByName(TEXT("bEightConnected"));
+    const FProperty* Minimum = UPrismExpression_FloodFill::StaticClass()->FindPropertyByName(TEXT("MinimumRegionPixels"));
+    TestNotNull(TEXT("Connectivity property retained for old graphs"), Connectivity);
+    TestNotNull(TEXT("Minimum region area exposed"), Minimum);
+    if (Connectivity)
+    {
+        TestEqual(TEXT("Friendly UI label"), Connectivity->GetMetaData(TEXT("DisplayName")),
+            FString(TEXT("Include Diagonal Neighbors")));
+        TestEqual(TEXT("Connectivity is a TextureGraph setting"), Connectivity->GetMetaData(TEXT("TGType")),
+            FString(TEXT("TG_Setting")));
+    }
+    if (Minimum)
+        TestEqual(TEXT("Minimum is a TextureGraph setting"), Minimum->GetMetaData(TEXT("TGType")),
+            FString(TEXT("TG_Setting")));
+    TestEqual(TEXT("Legacy graphs default to unfiltered regions"), Node->MinimumRegionPixels, 1);
+    TestFalse(TEXT("Default is 4-way"), Node->bEightConnected);
+    TestEqual(TEXT("Enum ordering remains identical for existing saved channels"),
+        int32(EPrismFloodFillChannel::BoundingBoxHeight), 10);
+    TestEqual(TEXT("New channel appended after legacy options"),
+        int32(EPrismFloodFillChannel::BoundingBoxFillRatio), 11);
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodPipeline35,
+    "Prism.FullImage.FloodFillPipelineRegionFilter",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodPipeline35::RunTest(const FString& Parameters)
+{
+    TArray<FLinearColor> Source;
+    Source.Init(FLinearColor::Black, 6 * 2);
+    Source[0] = FLinearColor::White;
+    Source[4] = FLinearColor::White;
+    Source[5] = FLinearColor::White;
+    Source[10] = FLinearColor::White;
+    FPrismFullImageSettings Settings;
+    Settings.Channel = EPrismRegionChannel::NormalizedIndex;
+    Settings.MinimumRegionPixels = 2;
+    TArray<FLinearColor> Output;
+    TestTrue(TEXT("Full-image pipeline filters small islands"), FPrismFullImageProcessor::Process(
+        Source, 6, 2, EPrismFullImageOp::FloodFill, Settings, Output));
+    if (Output.Num() != 12) return false;
+    TestEqual(TEXT("Filtered island is black"), Output[0].R, 0.0f);
+    TestEqual(TEXT("Surviving island index is normalized"), Output[4].R, 1.0f);
+    TestEqual(TEXT("Connected pixels retain same ID"), Output[4].R, Output[10].R);
+    Settings.MinimumRegionPixels = 1;
+    TestTrue(TEXT("Disabled filtering preserves islands"), FPrismFullImageProcessor::Process(
+        Source, 6, 2, EPrismFullImageOp::FloodFill, Settings, Output));
+    TestTrue(TEXT("Small island is restored"), Output[0].R > 0.0f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodAlias36,
+    "Prism.Nodes.FloodFillNativeAlias",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodAlias36::RunTest(const FString& Parameters)
+{
+    const FProperty* Property = UPrismExpression_FloodFill::StaticClass()->FindPropertyByName(TEXT("bEightConnected"));
+    TestNotNull(TEXT("Stable serialized connectivity name"), Property);
+    if (Property)
+    {
+        TestEqual(TEXT("TextureGraph native alias"), Property->GetMetaData(TEXT("Alias")), FString(TEXT("Include Diagonal Neighbors")));
+        TestEqual(TEXT("Editor display name"), Property->GetMetaData(TEXT("DisplayName")), FString(TEXT("Include Diagonal Neighbors")));
+    }
+    const FTG_SignaturePtr Signature = GetDefault<UPrismExpression_FloodFill>()->GetSignature();
+    TestTrue(TEXT("TextureGraph signature valid"), Signature.IsValid());
+    if (Signature.IsValid())
+    {
+        bool bFound = false;
+        for (const FTG_Argument& Argument : Signature->GetArguments())
+        {
+            if (Argument.Name == FName(TEXT("bEightConnected")))
+            {
+                const FString* Alias = Argument.MetaDataMap.Find(FName(TEXT("Alias")));
+                TestNotNull(TEXT("Actual TextureGraph UI alias present"), Alias);
+                if (Alias) TestEqual(TEXT("Actual TextureGraph pin label"), *Alias, FString(TEXT("Include Diagonal Neighbors")));
+                bFound = true;
+            }
+        }
+        TestTrue(TEXT("Connectivity argument retained in signature"), bFound);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodColor36,
+    "Prism.Algorithms.FloodFillRandomColor",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodColor36::RunTest(const FString& Parameters)
+{
+    const TArray<int32> Labels = {1,1,0,2,2, 1,1,0,2,2};
+    TArray<FLinearColor> Colors, Again;
+    TestTrue(TEXT("Random RGB generated"), FPrismRegionData::GenerateColor(Labels,5,2,EPrismRegionChannel::RandomColor,42,Colors));
+    if (Colors.Num() != Labels.Num()) return false;
+    TestEqual(TEXT("Same region same RGB"), Colors[0], Colors[6]);
+    TestEqual(TEXT("Other region same RGB"), Colors[3], Colors[9]);
+    TestEqual(TEXT("Background black"), Colors[2].R, 0.f);
+    TestTrue(TEXT("Different islands have different colors"), Colors[0] != Colors[3]);
+    TestTrue(TEXT("Repeat is stable"), FPrismRegionData::GenerateColor(Labels,5,2,EPrismRegionChannel::RandomColor,42,Again));
+    TestEqual(TEXT("Stable random RGB"), Colors[0], Again[0]);
+    TestTrue(TEXT("Other seed accepted"), FPrismRegionData::GenerateColor(Labels,5,2,EPrismRegionChannel::RandomColor,43,Again));
+    TestTrue(TEXT("Seed changes RGB"), Colors[0] != Again[0]);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodBoundary36,
+    "Prism.Algorithms.FloodFillBoundaryAndInterior",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodBoundary36::RunTest(const FString& Parameters)
+{
+    TArray<int32> Labels;
+    Labels.Init(1,25);
+    TArray<float> Values;
+    TestTrue(TEXT("Boundary created"), FPrismRegionData::Generate(Labels,5,5,EPrismRegionChannel::RegionBoundary,0,Values));
+    if (Values.Num() != 25) return false;
+    TestEqual(TEXT("Outside edge white"), Values[0], 1.f);
+    TestEqual(TEXT("Inside center black"), Values[12], 0.f);
+    TestTrue(TEXT("Interior created"), FPrismRegionData::Generate(Labels,5,5,EPrismRegionChannel::RegionInterior,0,Values));
+    TestEqual(TEXT("Outside edge black"), Values[0], 0.f);
+    TestEqual(TEXT("Center white"), Values[12], 1.f);
+    Labels[12]=0;
+    TestTrue(TEXT("Hole boundary"), FPrismRegionData::Generate(Labels,5,5,EPrismRegionChannel::RegionBoundary,0,Values));
+    TestEqual(TEXT("Internal edge detected"), Values[11], 1.f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodCanvas36,
+    "Prism.Algorithms.FloodFillCanvasEdgeAndInverseRadial",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodCanvas36::RunTest(const FString& Parameters)
+{
+    TArray<int32> Labels;
+    Labels.Init(0,7*7);
+    Labels[0]=1;
+    for (int32 Y=2;Y<=4;++Y)
+        for (int32 X=2;X<=4;++X) Labels[Y*7+X]=2;
+    TArray<float> Values;
+    TestTrue(TEXT("Canvas edge channel"), FPrismRegionData::Generate(Labels,7,7,EPrismRegionChannel::TouchesCanvasEdge,0,Values));
+    if (Values.Num() != 49) return false;
+    TestEqual(TEXT("Touching region white"),Values[0],1.f);
+    TestEqual(TEXT("Interior region black"),Values[3*7+3],0.f);
+    TestTrue(TEXT("Inverse radial gradient"), FPrismRegionData::Generate(Labels,7,7,EPrismRegionChannel::InverseRadialGradient,0,Values));
+    TestTrue(TEXT("Centroid is brighter"),Values[3*7+3]>Values[2*7+2]);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodColorPipeline36,
+    "Prism.FullImage.FloodFillColorPipeline",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodColorPipeline36::RunTest(const FString& Parameters)
+{
+    TArray<FLinearColor> Input, Output;
+    Input.Init(FLinearColor::Black, 6);
+    Input[0]=FLinearColor::White; Input[1]=FLinearColor::White; Input[5]=FLinearColor::White;
+    FPrismFullImageSettings Settings;
+    Settings.Channel=EPrismRegionChannel::RandomColor;
+    Settings.MinimumRegionPixels=2;
+    Settings.Seed=91;
+    TestTrue(TEXT("RGB production CPU path"), FPrismFullImageProcessor::Process(Input,6,1,EPrismFullImageOp::FloodFill,Settings,Output));
+    if (Output.Num()!=6) return false;
+    TestEqual(TEXT("Island pixels share RGB"),Output[0],Output[1]);
+    TestEqual(TEXT("Filtered island black"),Output[5].R,0.f);
+    TestTrue(TEXT("Color channels independent"),Output[0].R != Output[0].G);
+    return true;
+}
+
+// Alpha 37: A raw-image content hash alone is not a unique FX buffer identity.
+// A uniform image contains many byte-identical tiles which must nevertheless
+// remain separate spatial buffers in TextureGraph's device resource registry.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImageTileIdentity37,
+    "Prism.FullImage.TileContentAndPositionIdentity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImageTileIdentity37::RunTest(const FString& Parameters)
+{
+    TArray<uint8> Black;
+    Black.SetNumZeroed(256);
+    const uint64 Base = FPrismFullImageProcessor::TileIdentityHash(Black.GetData(), Black.Num(), 0, 0, 8, 8);
+    TestNotEqual(TEXT("Tile identity not zero"), Base, uint64(0));
+    TestEqual(TEXT("Same image tile retains hash"), Base,
+        FPrismFullImageProcessor::TileIdentityHash(Black.GetData(), Black.Num(), 0, 0, 8, 8));
+    TestNotEqual(TEXT("Identical pixel data in different column has its own buffer"), Base,
+        FPrismFullImageProcessor::TileIdentityHash(Black.GetData(), Black.Num(), 0, 1, 8, 8));
+    TestNotEqual(TEXT("Identical pixel data in different row has its own buffer"), Base,
+        FPrismFullImageProcessor::TileIdentityHash(Black.GetData(), Black.Num(), 1, 0, 8, 8));
+    TestNotEqual(TEXT("Tile dimensions participate in hash"), Base,
+        FPrismFullImageProcessor::TileIdentityHash(Black.GetData(), Black.Num(), 0, 0, 16, 4));
+    TArray<uint8> White = Black;
+    White[8] = 255;
+    TestNotEqual(TEXT("Changing pixels invalidates cache identity"), Base,
+        FPrismFullImageProcessor::TileIdentityHash(White.GetData(), White.Num(), 0, 0, 8, 8));
+    TestEqual(TEXT("Invalid inputs rejected"), uint64(0),
+        FPrismFullImageProcessor::TileIdentityHash(nullptr, 0, 0, 0, 8, 8));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodSavedAliasMigration37,
+    "Prism.Nodes.FloodFillSavedPinAliasMigration",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodSavedAliasMigration37::RunTest(const FString& Parameters)
+{
+    // Use a real TextureGraph node: UTG_Pin's Argument and AliasName are private
+    // and must not be modified directly from an external plugin.
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    TestNotNull(TEXT("Create transient TextureGraph graph"), Graph);
+    if (!Graph) return false;
+    UTG_Node* Node = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    TestNotNull(TEXT("Create a real Flood Fill node"), Node);
+    if (!Node) return false;
+    UTG_Pin* Pin = Node->GetPin(FName(TEXT("bEightConnected")));
+    TestNotNull(TEXT("Find connectivity setting pin"), Pin);
+    if (!Pin) return false;
+    // Simulate the legacy saved alias via TextureGraph's public setter.
+    Pin->SetAliasName(FName(TEXT("bEightConnected")));
+    TestTrue(TEXT("Legacy serialized alias changed"), UPrismExpression_FloodFill::RepairLegacyConnectivityPin(Pin));
+    TestEqual(TEXT("Updated saved pin label"), Pin->GetAliasName(), FName(TEXT("Include Diagonal Neighbors")));
+    TestEqual(TEXT("Serialized argument remains compatible"), Pin->GetArgumentName(), FName(TEXT("bEightConnected")));
+    TestFalse(TEXT("Repeated migration is idempotent"), UPrismExpression_FloodFill::RepairLegacyConnectivityPin(Pin));
+    Pin->SetAliasName(FName(TEXT("My Custom Label")));
+    TestFalse(TEXT("Existing author alias is preserved"), UPrismExpression_FloodFill::RepairLegacyConnectivityPin(Pin));
+    TestEqual(TEXT("Custom alias unchanged"), Pin->GetAliasName(), FName(TEXT("My Custom Label")));
+    return true;
+}
+
+// Alpha 39: verify the actual extraction primitive used by PrismCreateTiledCPUImage,
+// not an independently reimplemented approximation of the spatial tile calculation.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismTileRoundTrip39,
+    "Prism.FullImage.TileRoundTripOddDimensions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismTileRoundTrip39::RunTest(const FString& Parameters)
+{
+    for (const FIntPoint Size : {FIntPoint(19, 13), FIntPoint(128, 128), FIntPoint(257, 131)})
+    {
+        const int32 Rows = Size.Y >= 8 ? 8 : 1;
+        const int32 Cols = Size.X >= 8 ? 8 : 1;
+        TArray<FLinearColor> Original;
+        Original.SetNumUninitialized(Size.X * Size.Y);
+        for (int32 Y = 0; Y < Size.Y; ++Y)
+            for (int32 X = 0; X < Size.X; ++X)
+                Original[Y * Size.X + X] = FLinearColor(float(X), float(Y), float(X ^ Y), 1.0f);
+        TArray<TArray<FLinearColor>> Tiles;
+        for (int32 Row = 0; Row < Rows; ++Row)
+            for (int32 Col = 0; Col < Cols; ++Col)
+            {
+                TArray<FLinearColor> Tile;
+                TestTrue(TEXT("Extract real spatial tile"), FPrismFullImageProcessor::ExtractTilePixels(
+                    Original, Size.X, Size.Y, Row, Col, Rows, Cols, Tile));
+                Tiles.Add(MoveTemp(Tile));
+            }
+        TArray<FLinearColor> Rebuilt;
+        TestTrue(TEXT("Reassemble every pixel"), FPrismFullImageProcessor::AssembleTilePixels(
+            Tiles, Size.X, Size.Y, Rows, Cols, Rebuilt));
+        if (Rebuilt.Num() != Original.Num()) return false;
+        for (int32 Pixel = 0; Pixel < Original.Num(); ++Pixel)
+        {
+            if (Rebuilt[Pixel] != Original[Pixel])
+            {
+                AddError(FString::Printf(TEXT("Spatial tile reconstruction mismatch: %dx%d pixel %d"),
+                    Size.X, Size.Y, Pixel));
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismTileValidation39,
+    "Prism.FullImage.TileMalformedInputGuards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismTileValidation39::RunTest(const FString& Parameters)
+{
+    TArray<FLinearColor> Input;
+    Input.Init(FLinearColor::White, 12);
+    TArray<FLinearColor> Tile, Output;
+    TestFalse(TEXT("Reject invalid row"), FPrismFullImageProcessor::ExtractTilePixels(
+        Input, 4, 3, 2, 0, 2, 2, Tile));
+    TestFalse(TEXT("Reject invalid column"), FPrismFullImageProcessor::ExtractTilePixels(
+        Input, 4, 3, 0, 2, 2, 2, Tile));
+    TestFalse(TEXT("Reject oversized tile count"), FPrismFullImageProcessor::ExtractTilePixels(
+        Input, 4, 3, 0, 0, 4, 2, Tile));
+    TestFalse(TEXT("Reject missing input pixels"), FPrismFullImageProcessor::ExtractTilePixels(
+        Input, 5, 3, 0, 0, 2, 2, Tile));
+    TestEqual(TEXT("Invalid tile is empty"), Tile.Num(), 0);
+    TArray<TArray<FLinearColor>> Tiles;
+    Tiles.SetNum(4);
+    TestFalse(TEXT("Reject missing tile pixels"), FPrismFullImageProcessor::AssembleTilePixels(
+        Tiles, 4, 3, 2, 2, Output));
+    TestEqual(TEXT("Invalid reconstruction is empty"), Output.Num(), 0);
+    TestFalse(TEXT("Reject missing tile"), FPrismFullImageProcessor::AssembleTilePixels(
+        Tiles, 4, 3, 1, 5, Output));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismUploadFootprint39,
+    "Prism.FullImage.UploadFootprint",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismUploadFootprint39::RunTest(const FString& Parameters)
+{
+    TestEqual(TEXT("1024 square RGBA float is 16 MiB"),
+        FPrismFullImageProcessor::UncompressedOutputBytes(1024, 1024), uint64(16 * 1024 * 1024));
+    TestEqual(TEXT("257x131 counts every pixel"),
+        FPrismFullImageProcessor::UncompressedOutputBytes(257, 131), uint64(257 * 131 * 16));
+    TestEqual(TEXT("Reject empty image"), FPrismFullImageProcessor::UncompressedOutputBytes(0, 1024), uint64(0));
+    TestEqual(TEXT("Reject oversized image"), FPrismFullImageProcessor::UncompressedOutputBytes(8192, 8192), uint64(0));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismDistanceTileRoundTrip39,
+    "Prism.FullImage.DistanceSpatialRoundTrip",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismDistanceTileRoundTrip39::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 113, H = 79, Rows = 7, Cols = 8;
+    TArray<FLinearColor> Input;
+    Input.Init(FLinearColor::Black, W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            if ((X-34)*(X-34) + (Y-28)*(Y-28) < 13*13)
+                Input[Y*W+X] = FLinearColor::White;
+    FPrismFullImageSettings Settings;
+    Settings.DistanceRangePixels = 24.0f;
+    TArray<FLinearColor> Result;
+    TestTrue(TEXT("Evaluate global signed distance"), FPrismFullImageProcessor::Process(
+        Input, W, H, EPrismFullImageOp::SignedDistance, Settings, Result));
+    if (Result.Num() != W * H) return false;
+    TArray<TArray<FLinearColor>> Tiles;
+    for (int32 Row = 0; Row < Rows; ++Row)
+        for (int32 Col = 0; Col < Cols; ++Col)
+        {
+            TArray<FLinearColor> Tile;
+            if (!FPrismFullImageProcessor::ExtractTilePixels(Result, W, H, Row, Col, Rows, Cols, Tile))
+                return false;
+            Tiles.Add(MoveTemp(Tile));
+        }
+    TArray<FLinearColor> Rebuilt;
+    TestTrue(TEXT("Reassemble global signed distance"), FPrismFullImageProcessor::AssembleTilePixels(
+        Tiles, W, H, Rows, Cols, Rebuilt));
+    if (Rebuilt.Num() != Result.Num()) return false;
+    for (int32 I = 0; I < Result.Num(); ++I)
+        if (Rebuilt[I] != Result[I])
+        {
+            AddError(TEXT("SDF changed across tile boundary"));
+            return false;
+        }
+    TestTrue(TEXT("Foreground above half"), Rebuilt[28*W+34].R > 0.5f);
+    TestTrue(TEXT("Outside below half"), Rebuilt[28*W+100].R < 0.5f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFloodTileRoundTrip39,
+    "Prism.FullImage.FloodFillColorSpatialRoundTrip",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFloodTileRoundTrip39::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 53, H = 41, Rows = 5, Cols = 7;
+    TArray<FLinearColor> Input;
+    Input.Init(FLinearColor::Black, W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            if ((X >= 4 && X < 16 && Y >= 5 && Y < 20) ||
+                (X >= 29 && X < 49 && Y >= 23 && Y < 35))
+                Input[Y*W+X] = FLinearColor::White;
+    FPrismFullImageSettings Settings;
+    Settings.Channel = EPrismRegionChannel::RandomColor;
+    Settings.Seed = 197;
+    TArray<FLinearColor> Result;
+    TestTrue(TEXT("Evaluate colored regions"), FPrismFullImageProcessor::Process(
+        Input, W, H, EPrismFullImageOp::FloodFill, Settings, Result));
+    if (Result.Num() != W * H) return false;
+    TArray<TArray<FLinearColor>> Tiles;
+    for (int32 Row = 0; Row < Rows; ++Row)
+        for (int32 Col = 0; Col < Cols; ++Col)
+        {
+            TArray<FLinearColor> Tile;
+            if (!FPrismFullImageProcessor::ExtractTilePixels(Result, W, H, Row, Col, Rows, Cols, Tile))
+                return false;
+            Tiles.Add(MoveTemp(Tile));
+        }
+    TArray<FLinearColor> Rebuilt;
+    TestTrue(TEXT("Reassemble flood colors"), FPrismFullImageProcessor::AssembleTilePixels(
+        Tiles, W, H, Rows, Cols, Rebuilt));
+    if (Rebuilt.Num() != Result.Num()) return false;
+    for (int32 I = 0; I < Result.Num(); ++I)
+        if (Rebuilt[I] != Result[I])
+        {
+            AddError(TEXT("Color channel changed during spatial tiling"));
+            return false;
+        }
+    TestTrue(TEXT("Separated islands use different colors"), Rebuilt[7*W+7] != Rebuilt[26*W+37]);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFullImagePerformance39,
+    "Prism.FullImage.CPUPerformanceBaseline",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFullImagePerformance39::RunTest(const FString& Parameters)
+{
+    // Measurement only: hardware- and editor-load-dependent timings must not
+    // become brittle pass/fail thresholds. Deliberately excludes GPU transfers.
+    constexpr int32 W = 512, H = 512;
+    TArray<FLinearColor> Input;
+    Input.SetNumUninitialized(W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            Input[Y * W + X] = ((X / 32 + Y / 32) % 2 == 0)
+                ? FLinearColor::White : FLinearColor::Black;
+    FPrismFullImageSettings Settings;
+    Settings.DistanceRangePixels = 64;
+    TArray<FLinearColor> Output;
+    const double BeginDistance = FPlatformTime::Seconds();
+    const bool bDistance = FPrismFullImageProcessor::Process(
+        Input, W, H, EPrismFullImageOp::SignedDistance, Settings, Output);
+    const double DistanceMs = 1000 * (FPlatformTime::Seconds() - BeginDistance);
+    TestTrue(TEXT("Distance performance fixture evaluated"), bDistance);
+    TestEqual(TEXT("Distance output pixels"), Output.Num(), W * H);
+    Settings.Channel = EPrismRegionChannel::RandomColor;
+    const double BeginFlood = FPlatformTime::Seconds();
+    const bool bFlood = FPrismFullImageProcessor::Process(
+        Input, W, H, EPrismFullImageOp::FloodFill, Settings, Output);
+    const double FloodMs = 1000 * (FPlatformTime::Seconds() - BeginFlood);
+    TestTrue(TEXT("Flood performance fixture evaluated"), bFlood);
+    TestEqual(TEXT("Flood output pixels"), Output.Num(), W * H);
+    UE_LOG(LogTemp, Display,
+        TEXT("PrismAlpha39 CPUPerformance W=%d H=%d SignedDistanceMs=%.3f FloodFillMs=%.3f UploadMiB=%.2f GPUExcluded=1"),
+        W, H, DistanceMs, FloodMs,
+        double(FPrismFullImageProcessor::UncompressedOutputBytes(W, H)) / (1024.0 * 1024.0));
+    return bDistance && bFlood;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismDirectTileBytes40,
+    "Prism.FullImage.DirectTilePackingByteParity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismDirectTileBytes40::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 113, H = 79, Rows = 7, Cols = 8;
+    TArray<FLinearColor> Pixels;
+    Pixels.SetNumUninitialized(W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            Pixels[Y * W + X] = FLinearColor(float(X) / W, float(Y) / H,
+                float((X * 13 + Y * 7) % 101) / 101.f, 1.f);
+    for (int32 Row = 0; Row < Rows; ++Row)
+        for (int32 Col = 0; Col < Cols; ++Col)
+        {
+            TArray<FLinearColor> Expected;
+            TestTrue(TEXT("Existing extraction succeeds"),
+                FPrismFullImageProcessor::ExtractTilePixels(Pixels, W, H,
+                    Row, Col, Rows, Cols, Expected));
+            const uint64 ByteCount = uint64(Expected.Num()) * sizeof(FLinearColor);
+            TArray<uint8> Packed;
+            Packed.SetNumZeroed(int32(ByteCount));
+            TestTrue(TEXT("Direct pack succeeds"),
+                FPrismFullImageProcessor::PackTileBytes(Pixels, W, H,
+                    Row, Col, Rows, Cols, Packed.GetData(), ByteCount));
+            if (FMemory::Memcmp(Packed.GetData(), Expected.GetData(), size_t(ByteCount)) != 0)
+            {
+                AddError(FString::Printf(TEXT("Tile byte mismatch Row=%d Col=%d"), Row, Col));
+                return false;
+            }
+        }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismDirectTileInputGuards40,
+    "Prism.FullImage.DirectTilePackingGuards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismDirectTileInputGuards40::RunTest(const FString& Parameters)
+{
+    TArray<FLinearColor> Pixels;
+    Pixels.Init(FLinearColor::White, 20);
+    uint8 Buffer[128] = {};
+    TestFalse(TEXT("Null destination"),
+        FPrismFullImageProcessor::PackTileBytes(Pixels, 5, 4, 0, 0, 2, 2, nullptr, 96));
+    TestFalse(TEXT("Undersized destination"),
+        FPrismFullImageProcessor::PackTileBytes(Pixels, 5, 4, 0, 0, 2, 2, Buffer, 16));
+    TestFalse(TEXT("Oversized destination"),
+        FPrismFullImageProcessor::PackTileBytes(Pixels, 5, 4, 0, 0, 2, 2, Buffer, 128));
+    TestFalse(TEXT("Out of range tile index"),
+        FPrismFullImageProcessor::PackTileBytes(Pixels, 5, 4, 2, 0, 2, 2, Buffer, 64));
+    TestFalse(TEXT("Invalid grid larger than image"),
+        FPrismFullImageProcessor::PackTileBytes(Pixels, 5, 4, 0, 0, 5, 2, Buffer, 64));
+    Pixels.RemoveAt(0);
+    TestFalse(TEXT("Source size mismatch"),
+        FPrismFullImageProcessor::PackTileBytes(Pixels, 5, 4, 0, 0, 2, 2, Buffer, 64));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismDirectTileRegionParity40,
+    "Prism.FullImage.DirectTileFloodAndDistanceParity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismDirectTileRegionParity40::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 97, H = 65, Rows = 6, Cols = 7;
+    TArray<FLinearColor> Input;
+    Input.SetNumUninitialized(W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            Input[Y * W + X] = (X > 11 && X < 70 && Y > 7 && Y < 48)
+                ? FLinearColor::White : FLinearColor::Black;
+    FPrismFullImageSettings Settings;
+    Settings.Channel = EPrismRegionChannel::RandomColor;
+    for (int32 Mode = 0; Mode < 2; ++Mode)
+    {
+        TArray<FLinearColor> Image;
+        TestTrue(TEXT("Global processing"), FPrismFullImageProcessor::Process(
+            Input, W, H, Mode == 0 ? EPrismFullImageOp::SignedDistance : EPrismFullImageOp::FloodFill,
+            Settings, Image));
+        if (Image.Num() != W * H) return false;
+        TArray<TArray<FLinearColor>> PackedTiles;
+        for (int32 Row = 0; Row < Rows; ++Row)
+            for (int32 Col = 0; Col < Cols; ++Col)
+            {
+                const FIntPoint X = FPrismFullImageProcessor::TileInterval(Col, Cols, W);
+                const FIntPoint Y = FPrismFullImageProcessor::TileInterval(Row, Rows, H);
+                const uint64 Count = uint64(X.Y - X.X) * (Y.Y - Y.X);
+                TArray<FLinearColor> Tile;
+                Tile.SetNumUninitialized(int32(Count));
+                TestTrue(TEXT("Packed upload matches image"),
+                    FPrismFullImageProcessor::PackTileBytes(Image, W, H, Row, Col, Rows, Cols,
+                        reinterpret_cast<uint8*>(Tile.GetData()), Count * sizeof(FLinearColor)));
+                PackedTiles.Add(MoveTemp(Tile));
+            }
+        TArray<FLinearColor> Reconstructed;
+        TestTrue(TEXT("Reconstructed spatial upload"),
+            FPrismFullImageProcessor::AssembleTilePixels(PackedTiles, W, H, Rows, Cols, Reconstructed));
+        if (Reconstructed.Num() != Image.Num() ||
+            FMemory::Memcmp(Image.GetData(), Reconstructed.GetData(),
+                size_t(Image.Num()) * sizeof(FLinearColor)) != 0)
+        {
+            AddError(TEXT("Distance or Flood Fill changed during direct tile packing"));
+            return false;
+        }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismProductionTiles40,
+    "Prism.FullImage.ProductionTiledMemoryBuffers",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismProductionTiles40::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 37, H = 29, Rows = 3, Cols = 4;
+    TArray<FLinearColor> Pixels;
+    Pixels.SetNumUninitialized(W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            Pixels[Y * W + X] = FLinearColor(float(X) / W, float(Y) / H, 0.7f, 1.f);
+    TiledBlobPtr Blob = FPrismFullImageProcessor::CreateTiledCPUImage(Pixels, W, H, Rows, Cols);
+    TestTrue(TEXT("Production tiled image allocated"), Blob != nullptr);
+    if (!Blob) return false;
+    TestEqual(TEXT("Tile rows"), int32(Blob->Rows()), Rows);
+    TestEqual(TEXT("Tile columns"), int32(Blob->Cols()), Cols);
+    TestEqual(TEXT("Global width"), int32(Blob->GetWidth()), W);
+    TestEqual(TEXT("Global height"), int32(Blob->GetHeight()), H);
+    for (int32 Row = 0; Row < Rows; ++Row)
+        for (int32 Col = 0; Col < Cols; ++Col)
+        {
+            const BlobPtr Tile = Blob->GetTile(Row, Col);
+            TestTrue(TEXT("Every tile has a blob"), Tile != nullptr);
+            if (!Tile) return false;
+            const DeviceBufferRef Buffer = Tile->GetBufferRef();
+            TestTrue(TEXT("Every tile has a valid device buffer"), Buffer && Buffer->IsValid());
+            if (!Buffer || !Buffer->IsValid()) return false;
+            TestTrue(TEXT("Tile owned by CPU device before FX transfer"),
+                Buffer->GetOwnerDevice() == Device_Mem::Get());
+            const FIntPoint X = FPrismFullImageProcessor::TileInterval(Col, Cols, W);
+            const FIntPoint Y = FPrismFullImageProcessor::TileInterval(Row, Rows, H);
+            TestEqual(TEXT("Real buffer tile width"), int32(Tile->GetWidth()), X.Y - X.X);
+            TestEqual(TEXT("Real buffer tile height"), int32(Tile->GetHeight()), Y.Y - Y.X);
+        }
+    TestTrue(TEXT("Reject grid wider than pixels"),
+        FPrismFullImageProcessor::CreateTiledCPUImage(Pixels, W, H, 2, 38) == nullptr);
+    return true;
+}
+
+// Alpha 41: exercise real native TextureGraph assets and actual pin connectivity.
+// These tests intentionally do not claim to execute a GPU-backed evaluation cycle.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNativeGraphChain41,
+    "Prism.Integration.NativeAssetDistanceFloodOutput",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNativeGraphChain41::RunTest(const FString& Parameters)
+{
+    UTextureGraph* Asset = NewObject<UTextureGraph>(GetTransientPackage());
+    Asset->Construct(TEXT("Prism41GraphChain"));
+    UTG_Graph* Graph = Asset->Graph();
+    TestNotNull(TEXT("Native TextureGraph asset owns graph"), Graph);
+    if (!Graph) return false;
+    UTG_Node* Distance = Graph->CreateExpressionNode(UPrismExpression_Distance::StaticClass());
+    UTG_Node* Flood = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    UTG_Node* Output = Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if (!Distance || !Flood || !Output) { AddError(TEXT("Unable to create native nodes")); return false; }
+    FTG_Name OutputName = TEXT("Output");
+    FTG_Name InputName = TEXT("Input");
+    FTG_Name SourceName = TEXT("Source");
+    TestTrue(TEXT("Native graph connects Distance to Flood Fill"), Graph->Connect(*Distance, OutputName, *Flood, InputName));
+    TestTrue(TEXT("Native graph connects Flood Fill to Output"), Graph->Connect(*Flood, OutputName, *Output, SourceName));
+    UTG_Pin* FloodInput = Flood->GetPin(FName(TEXT("Input")));
+    UTG_Pin* OutputSource = Output->GetPin(FName(TEXT("Source")));
+    TestTrue(TEXT("Flood input is connected"), FloodInput && FloodInput->IsConnected());
+    TestTrue(TEXT("Native Output source is connected"), OutputSource && OutputSource->IsConnected());
+    TestEqual(TEXT("Output source has one upstream connection"), OutputSource ? OutputSource->GetEdges().Num() : 0, 1);
+    TestTrue(TEXT("Input setting remains separate from graph connectivity"),
+        Flood->GetPin(FName(TEXT("bEightConnected"))) != nullptr);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNativeGraphRewire41,
+    "Prism.Integration.NativeOutputRewire",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNativeGraphRewire41::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Distance = Graph->CreateExpressionNode(UPrismExpression_Distance::StaticClass());
+    UTG_Node* Flood = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    UTG_Node* Output = Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if (!Distance || !Flood || !Output) return false;
+    FTG_Name From = TEXT("Output");
+    FTG_Name To = TEXT("Source");
+    TestTrue(TEXT("Connect first upstream producer"), Graph->Connect(*Distance, From, *Output, To));
+    UTG_Pin* Destination = Output->GetPin(FName(TEXT("Source")));
+    UTG_Pin* OldProducer = Distance->GetPin(FName(TEXT("Output")));
+    UTG_Pin* NewProducer = Flood->GetPin(FName(TEXT("Output")));
+    TestTrue(TEXT("Rewire native Output to Flood Fill"), Graph->Connect(*Flood, From, *Output, To));
+    TestEqual(TEXT("Only one incoming connection after rewire"), Destination ? Destination->GetEdges().Num() : 0, 1);
+    TestFalse(TEXT("Old producer no longer connected"), OldProducer && OldProducer->IsConnected());
+    TestTrue(TEXT("New producer receives native Output connection"), NewProducer && NewProducer->IsConnected());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNativeGraphCycle41,
+    "Prism.Integration.NativeGraphRejectsCycle",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNativeGraphCycle41::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Distance = Graph->CreateExpressionNode(UPrismExpression_Distance::StaticClass());
+    UTG_Node* Flood = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    if (!Distance || !Flood) return false;
+    FTG_Name Out = TEXT("Output");
+    FTG_Name In = TEXT("Input");
+    TestTrue(TEXT("Build valid upstream connection"), Graph->Connect(*Distance, Out, *Flood, In));
+    TestFalse(TEXT("Native graph rejects a cycle between Prism processors"), Graph->Connect(*Flood, Out, *Distance, In));
+    UTG_Pin* DistanceInput = Distance->GetPin(FName(TEXT("Input")));
+    TestFalse(TEXT("Failed cycle does not mutate distance input"), DistanceInput && DistanceInput->IsConnected());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNativeAssetDuplicate41,
+    "Prism.Integration.NativeAssetDuplicateSettings",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNativeAssetDuplicate41::RunTest(const FString& Parameters)
+{
+    UTextureGraph* Original = NewObject<UTextureGraph>(GetTransientPackage());
+    Original->Construct(TEXT("Prism41Original"));
+    UTG_Graph* Graph = Original->Graph();
+    if (!Graph) return false;
+    UTG_Node* Flood = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    if (!Flood) return false;
+    UPrismExpression_FloodFill* Expr = Cast<UPrismExpression_FloodFill>(Flood->GetExpression());
+    if (!Expr) return false;
+    Expr->bEightConnected = true;
+    Expr->MinimumRegionPixels = 29;
+    Expr->Seed = 137;
+    UTextureGraph* Copy = DuplicateObject<UTextureGraph>(Original, GetTransientPackage());
+    TestNotNull(TEXT("Duplicate native TextureGraph asset"), Copy);
+    if (!Copy || !Copy->Graph()) return false;
+    int32 FloodNodes = 0;
+    Copy->Graph()->ForEachNodes([&](const UTG_Node* Node, uint32)
+    {
+        const UPrismExpression_FloodFill* Copied = Node ? Cast<UPrismExpression_FloodFill>(Node->GetExpression()) : nullptr;
+        if (!Copied) return;
+        ++FloodNodes;
+        TestTrue(TEXT("Diagonal connectivity survives graph duplication"), Copied->bEightConnected);
+        TestEqual(TEXT("Region filter survives graph duplication"), Copied->MinimumRegionPixels, 29);
+        TestEqual(TEXT("Random seed survives graph duplication"), Copied->Seed, 137);
+    });
+    TestEqual(TEXT("Exactly one copied Flood Fill expression"), FloodNodes, 1);
+    return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNativeGraphRemoval41,
+    "Prism.Integration.NativeNodeRemovalClearsEdges",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNativeGraphRemoval41::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Distance = Graph->CreateExpressionNode(UPrismExpression_Distance::StaticClass());
+    UTG_Node* Flood = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    if (!Distance || !Flood) return false;
+    FTG_Name Out = TEXT("Output");
+    FTG_Name In = TEXT("Input");
+    TestTrue(TEXT("Connected before deletion"), Graph->Connect(*Distance, Out, *Flood, In));
+    UTG_Pin* FloodInput = Flood->GetPin(FName(TEXT("Input")));
+    TestTrue(TEXT("Flood input connected"), FloodInput && FloodInput->IsConnected());
+    Graph->RemoveNode(Distance);
+    TestFalse(TEXT("Deleting producer clears consumer edge"), FloodInput && FloodInput->IsConnected());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNativePinAlias41,
+    "Prism.Integration.NativeSavedPinAliasAndConnection",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNativePinAlias41::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Distance = Graph->CreateExpressionNode(UPrismExpression_Distance::StaticClass());
+    UTG_Node* Flood = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    if (!Distance || !Flood) return false;
+    FTG_Name Out = TEXT("Output");
+    FTG_Name In = TEXT("Input");
+    TestTrue(TEXT("Valid connection"), Graph->Connect(*Distance, Out, *Flood, In));
+    UTG_Pin* Connectivity = Flood->GetPin(FName(TEXT("bEightConnected")));
+    TestNotNull(TEXT("Connectivity pin retains serialized name"), Connectivity);
+    if (!Connectivity) return false;
+    Connectivity->SetAliasName(FName(TEXT("bEightConnected")));
+    TestTrue(TEXT("Migrate saved graph display alias"), UPrismExpression_FloodFill::RepairLegacyConnectivityPin(Connectivity));
+    TestEqual(TEXT("Readable native pin label"), Connectivity->GetAliasName(), FName(TEXT("Include Diagonal Neighbors")));
+    TestTrue(TEXT("Alias migration leaves upstream texture connection intact"),
+        Flood->GetPin(FName(TEXT("Input")))->IsConnected());
+    return true;
+}
+
+
+// Alpha 42: deterministic algorithm and graph stress coverage for the
+// CPU scan-line optimization and editor-facing native graph operations.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismUniformDistance42,
+    "Prism.Algorithms.DistanceUniformMaskFastPath",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismUniformDistance42::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 23, H = 17;
+    TArray<uint8> Mask;
+    TArray<float> Distances;
+    const float Expected = FMath::Sqrt(float(W * W + H * H));
+    for (int32 ClassValue = 0; ClassValue <= 1; ++ClassValue)
+    {
+        Mask.Init(uint8(ClassValue), W * H);
+        TestTrue(TEXT("Uniform class transforms"),
+            FPrismImageAlgorithms::SignedEuclideanDistance(Mask, W, H, Distances));
+        TestEqual(TEXT("Uniform output count"), Distances.Num(), W * H);
+        for (float D : Distances)
+            if (!FMath::IsNearlyEqual(D, ClassValue ? Expected : -Expected, 0.0001f))
+            {
+                AddError(TEXT("Uniform SDF differs from saturated baseline"));
+                return false;
+            }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismMixedDistanceReference42,
+    "Prism.Algorithms.DistanceBruteForceParityOddRect",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismMixedDistanceReference42::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 19, H = 13;
+    TArray<uint8> Mask;
+    Mask.SetNumZeroed(W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            Mask[Y * W + X] = ((X > 3 && X < 14 && Y > 2 && Y < 10) ||
+                (X == 1 && Y == 11)) ? 1 : 0;
+    TArray<float> Distances;
+    TestTrue(TEXT("Mixed mask transforms"),
+        FPrismImageAlgorithms::SignedEuclideanDistance(Mask, W, H, Distances));
+    if (Distances.Num() != W * H) return false;
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+        {
+            const bool bInside = Mask[Y * W + X] != 0;
+            int32 BestSquared = TNumericLimits<int32>::Max();
+            for (int32 NY = 0; NY < H; ++NY)
+                for (int32 NX = 0; NX < W; ++NX)
+                    if ((Mask[NY * W + NX] != 0) != bInside)
+                    {
+                        const int32 DX = NX - X, DY = NY - Y;
+                        BestSquared = FMath::Min(BestSquared, DX * DX + DY * DY);
+                    }
+            const float Expected = FMath::Sqrt(float(BestSquared)) * (bInside ? 1.f : -1.f);
+            if (!FMath::IsNearlyEqual(Distances[Y * W + X], Expected, 0.001f))
+            {
+                AddError(FString::Printf(TEXT("Signed distance mismatch at (%d,%d)"), X, Y));
+                return false;
+            }
+        }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNativeRepeatedRewire42,
+    "Prism.Integration.RepeatedOutputRewireStress",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNativeRepeatedRewire42::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Distance = Graph->CreateExpressionNode(UPrismExpression_Distance::StaticClass());
+    UTG_Node* Flood = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    UTG_Node* Output = Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if (!Distance || !Flood || !Output) return false;
+    FTG_Name Out = TEXT("Output"), Source = TEXT("Source");
+    for (int32 Iteration = 0; Iteration < 20; ++Iteration)
+    {
+        UTG_Node* Producer = (Iteration % 2) ? Flood : Distance;
+        UTG_Node* Other = (Iteration % 2) ? Distance : Flood;
+        if (!Graph->Connect(*Producer, Out, *Output, Source))
+        {
+            AddError(TEXT("Output rewire failed"));
+            return false;
+        }
+        UTG_Pin* InputPin = Output->GetPin(FName(TEXT("Source")));
+        UTG_Pin* ProducerPin = Producer->GetPin(FName(TEXT("Output")));
+        UTG_Pin* OldPin = Other->GetPin(FName(TEXT("Output")));
+        if (!InputPin || InputPin->GetEdges().Num() != 1 ||
+            !ProducerPin || !ProducerPin->IsConnected() ||
+            (OldPin && OldPin->IsConnected()))
+        {
+            AddError(TEXT("Stale edge after repeated Output rewire"));
+            return false;
+        }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNativeDuplicateChain42,
+    "Prism.Integration.DuplicateConnectedProcessorChain",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNativeDuplicateChain42::RunTest(const FString& Parameters)
+{
+    UTextureGraph* Original = NewObject<UTextureGraph>(GetTransientPackage());
+    Original->Construct(TEXT("Prism42ConnectedOriginal"));
+    UTG_Graph* Graph = Original->Graph();
+    if (!Graph) return false;
+    UTG_Node* Distance = Graph->CreateExpressionNode(UPrismExpression_Distance::StaticClass());
+    UTG_Node* Flood = Graph->CreateExpressionNode(UPrismExpression_FloodFill::StaticClass());
+    UTG_Node* Output = Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if (!Distance || !Flood || !Output) return false;
+    FTG_Name Out = TEXT("Output"), In = TEXT("Input"), Source = TEXT("Source");
+    if (!Graph->Connect(*Distance, Out, *Flood, In) ||
+        !Graph->Connect(*Flood, Out, *Output, Source)) return false;
+    UTextureGraph* Copy = DuplicateObject<UTextureGraph>(Original, GetTransientPackage());
+    if (!Copy || !Copy->Graph()) return false;
+    int32 ConnectedFlood = 0, ConnectedOutput = 0;
+    Copy->Graph()->ForEachNodes([&](const UTG_Node* Node, uint32)
+    {
+        if (!Node) return;
+        if (Node->GetExpression()->IsA<UPrismExpression_FloodFill>())
+        {
+            UTG_Pin* Pin = Node->GetPin(FName(TEXT("Input")));
+            if (Pin && Pin->IsConnected()) ++ConnectedFlood;
+        }
+        if (Node->GetExpression()->IsA<UTG_Expression_Output>())
+        {
+            UTG_Pin* Pin = Node->GetPin(FName(TEXT("Source")));
+            if (Pin && Pin->IsConnected()) ++ConnectedOutput;
+        }
+    });
+    TestEqual(TEXT("Duplicated processor retains incoming edge"), ConnectedFlood, 1);
+    TestEqual(TEXT("Duplicated Output retains incoming edge"), ConnectedOutput, 1);
+    return ConnectedFlood == 1 && ConnectedOutput == 1;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismUploadKickoffToggle42,
+    "Prism.Integration.DeferredUploadConsoleSwitch",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismUploadKickoffToggle42::RunTest(const FString& Parameters)
+{
+    IConsoleVariable* Toggle = IConsoleManager::Get().FindConsoleVariable(
+        TEXT("prism.FullImage.DeferFXUpload"));
+    TestNotNull(TEXT("FX upload A/B switch is registered"), Toggle);
+    return Toggle != nullptr;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS
+
+// Alpha 44: compare the parallel production transform with the unchanged
+// serial reference on a workload above the parallel dispatch threshold.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismParallelDistanceParity44,
+    "Prism.Algorithms.ParallelDistanceSerialParity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismParallelDistanceParity44::RunTest(const FString& Parameters)
+{
+    IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(
+        TEXT("prism.FullImage.ParallelDistance"));
+    TestNotNull(TEXT("Parallel-distance comparison switch"), Variable);
+    if (!Variable) return false;
+    const int32 Previous = Variable->GetInt();
+    constexpr int32 W = 512, H = 513;
+    TArray<uint8> Mask;
+    Mask.SetNumUninitialized(W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            Mask[Y * W + X] = ((X / 17 + Y / 23) % 3 == 0 ||
+                ((X - 173) * (X - 173) + (Y - 241) * (Y - 241) < 4200)) ? 1 : 0;
+    TArray<float> Serial, Parallel;
+    Variable->Set(0, ECVF_SetByCode);
+    const bool bSerial = FPrismImageAlgorithms::SignedEuclideanDistance(Mask, W, H, Serial);
+    Variable->Set(1, ECVF_SetByCode);
+    const bool bParallel = FPrismImageAlgorithms::SignedEuclideanDistance(Mask, W, H, Parallel);
+    Variable->Set(Previous, ECVF_SetByCode);
+    TestTrue(TEXT("Serial computation succeeds"), bSerial);
+    TestTrue(TEXT("Parallel computation succeeds"), bParallel);
+    if (!bSerial || !bParallel || Serial.Num() != W * H || Parallel.Num() != W * H)
+        return false;
+    for (int32 Index = 0; Index < Serial.Num(); ++Index)
+        if (Serial[Index] != Parallel[Index])
+        {
+            AddError(FString::Printf(TEXT("Parallel signed distance differs at pixel %d"), Index));
+            return false;
+        }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismParallelDistancePerformance44,
+    "Prism.FullImage.ParallelDistancePerformanceBaseline",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismParallelDistancePerformance44::RunTest(const FString& Parameters)
+{
+    IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(
+        TEXT("prism.FullImage.ParallelDistance"));
+    if (!Variable) return false;
+    const int32 Previous = Variable->GetInt();
+    constexpr int32 W = 1024, H = 1024;
+    TArray<uint8> Mask;
+    Mask.SetNumUninitialized(W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+        for (int32 X = 0; X < W; ++X)
+            Mask[Y * W + X] = ((X / 37 + Y / 29) % 3) == 0 ? 1 : 0;
+    TArray<float> Reference, Parallel;
+    Variable->Set(0, ECVF_SetByCode);
+    const double SerialStart = FPlatformTime::Seconds();
+    const bool bSerial = FPrismImageAlgorithms::SignedEuclideanDistance(Mask, W, H, Reference);
+    const double SerialMs = 1000.0 * (FPlatformTime::Seconds() - SerialStart);
+    Variable->Set(1, ECVF_SetByCode);
+    const double ParallelStart = FPlatformTime::Seconds();
+    const bool bParallel = FPrismImageAlgorithms::SignedEuclideanDistance(Mask, W, H, Parallel);
+    const double ParallelMs = 1000.0 * (FPlatformTime::Seconds() - ParallelStart);
+    Variable->Set(Previous, ECVF_SetByCode);
+    TestTrue(TEXT("Serial benchmark succeeds"), bSerial);
+    TestTrue(TEXT("Parallel benchmark succeeds"), bParallel);
+    if (!bSerial || !bParallel || Reference.Num() != Parallel.Num()) return false;
+    for (int32 Index = 0; Index < Reference.Num(); ++Index)
+        if (Reference[Index] != Parallel[Index])
+        {
+            AddError(FString::Printf(TEXT("Benchmark mismatch at %d"), Index));
+            return false;
+        }
+    UE_LOG(LogTemp, Display,
+        TEXT("PrismAlpha44 DistanceParallelBaseline W=%d H=%d SerialMs=%.3f ParallelMs=%.3f Speedup=%.3f GPUExcluded=1"),
+        W, H, SerialMs, ParallelMs, ParallelMs > 0.0 ? SerialMs / ParallelMs : 0.0);
+    return true;
+}
+
+// Alpha 45: cache an FX result only if its owning TextureGraph evaluation
+// is still current. Discarded evaluations must not poison the shared blobber.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismDiscardedCachePolicy45,
+    "Prism.FullImage.DiscardedResultCachePolicy",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismDiscardedCachePolicy45::RunTest(const FString& Parameters)
+{
+    TestFalse(TEXT("Missing output is never cacheable"),
+        FPrismFullImageProcessor::MayCacheResult(false, false));
+    TestFalse(TEXT("Discarded failure is never cacheable"),
+        FPrismFullImageProcessor::MayCacheResult(false, true));
+    TestFalse(TEXT("A successful but discarded output is never cacheable"),
+        FPrismFullImageProcessor::MayCacheResult(true, true));
+    TestTrue(TEXT("Current successful output remains cacheable"),
+        FPrismFullImageProcessor::MayCacheResult(true, false));
+    return true;
+}
+
+// Alpha 45: two different resolution consumers with a shared algorithm toggle
+// must never inherit each other's pixel counts or image dimensions.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismMixedResolutionSerialParallel45,
+    "Prism.FullImage.MixedResolutionSerialParallelParity",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismMixedResolutionSerialParallel45::RunTest(const FString& Parameters)
+{
+    IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(
+        TEXT("prism.FullImage.ParallelDistance"));
+    TestNotNull(TEXT("ParallelDistance is registered"), Variable);
+    if (!Variable) return false;
+    const int32 Previous = Variable->GetInt();
+    bool bAllPassed = true;
+    const FIntPoint Sizes[] = { FIntPoint(513, 512), FIntPoint(1024, 768), FIntPoint(1024, 1024) };
+    for (const FIntPoint Size : Sizes)
+    {
+        TArray<uint8> Mask;
+        Mask.SetNumUninitialized(Size.X * Size.Y);
+        for (int32 Y = 0; Y < Size.Y; ++Y)
+            for (int32 X = 0; X < Size.X; ++X)
+                Mask[Y * Size.X + X] = ((X / 19 + Y / 31) % 4 == 0) ? 1 : 0;
+        TArray<float> Serial, Parallel;
+        Variable->Set(0, ECVF_SetByCode);
+        const bool bSerial = FPrismImageAlgorithms::SignedEuclideanDistance(
+            Mask, Size.X, Size.Y, Serial);
+        Variable->Set(1, ECVF_SetByCode);
+        const bool bParallel = FPrismImageAlgorithms::SignedEuclideanDistance(
+            Mask, Size.X, Size.Y, Parallel);
+        if (!bSerial || !bParallel || Serial.Num() != Mask.Num() || Parallel.Num() != Mask.Num())
+        {
+            AddError(FString::Printf(TEXT("Invalid output at %dx%d"), Size.X, Size.Y));
+            bAllPassed = false;
+            break;
+        }
+        for (int32 Index = 0; Index < Serial.Num(); ++Index)
+        {
+            if (Serial[Index] != Parallel[Index])
+            {
+                AddError(FString::Printf(TEXT("Parity mismatch at %dx%d index %d"),
+                    Size.X, Size.Y, Index));
+                bAllPassed = false;
+                break;
+            }
+        }
+        if (!bAllPassed) break;
+    }
+    Variable->Set(Previous, ECVF_SetByCode);
+    return bAllPassed;
+}
+
+// Alpha 50 regression: disjoint inputs processed independently, then spatially
+// tiled into distinct outputs. This checks pixels, not merely blob addresses.
+// It does NOT assert Slate preview assignment or asynchronous GPU ownership.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismIndependentBranches50,
+    "Prism.FullImage.IndependentBranchPixelAndTileContent",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismIndependentBranches50::RunTest(const FString& Parameters)
+{
+    constexpr int32 W = 32, H = 24;
+    TArray<FLinearColor> A, B;
+    A.SetNumUninitialized(W * H);
+    B.SetNumUninitialized(W * H);
+    for (int32 Y = 0; Y < H; ++Y)
+    {
+        for (int32 X = 0; X < W; ++X)
+        {
+            const bool bA = X < W / 2;
+            const bool bB = Y < H / 2;
+            A[Y * W + X] = FLinearColor(bA ? 1.f : 0.f, 0.f, 0.f, 1.f);
+            B[Y * W + X] = FLinearColor(bB ? 1.f : 0.f, 0.f, 0.f, 1.f);
+        }
+    }
+    FPrismFullImageSettings Settings;
+    // The fixtures put their masks in Red. The default Luminance channel
+    // converts pure red to ~0.2126, which is below the 0.5 threshold and
+    // silently turns both masks into identical empty images.
+    Settings.MaskChannel = EPrismMaskChannel::Red;
+    Settings.Threshold = 0.5f;
+    Settings.DistanceRangePixels = 16.f;
+    int32 ForegroundA = 0;
+    int32 ForegroundB = 0;
+    int32 DifferentInputPixels = 0;
+    for (int32 Index = 0; Index < A.Num(); ++Index)
+    {
+        ForegroundA += A[Index].R >= Settings.Threshold ? 1 : 0;
+        ForegroundB += B[Index].R >= Settings.Threshold ? 1 : 0;
+        DifferentInputPixels += A[Index].R != B[Index].R ? 1 : 0;
+    }
+    TestEqual(TEXT("Branch A fixture foreground pixels"), ForegroundA, W * H / 2);
+    TestEqual(TEXT("Branch B fixture foreground pixels"), ForegroundB, W * H / 2);
+    TestTrue(TEXT("Independent fixture masks differ"), DifferentInputPixels > 0);
+    if (ForegroundA != W * H / 2 || ForegroundB != W * H / 2 || DifferentInputPixels == 0)
+    {
+        return false;
+    }
+    TArray<FLinearColor> OutA, OutB;
+    TestTrue(TEXT("Branch A computed"), FPrismFullImageProcessor::Process(
+        A, W, H, EPrismFullImageOp::UnsignedDistance, Settings, OutA));
+    TestTrue(TEXT("Branch B computed"), FPrismFullImageProcessor::Process(
+        B, W, H, EPrismFullImageOp::UnsignedDistance, Settings, OutB));
+    if (OutA.Num() != W * H || OutB.Num() != W * H) return false;
+    // Different shapes can legitimately produce the same (saturated) value at
+    // individual locations. Compare the entire output instead of one pixel.
+    int32 DifferentPixels = 0;
+    float MaximumDifference = 0.0f;
+    for (int32 Index = 0; Index < OutA.Num(); ++Index)
+    {
+        const float Difference = FMath::Abs(OutA[Index].R - OutB[Index].R);
+        MaximumDifference = FMath::Max(MaximumDifference, Difference);
+        if (Difference > 0.0001f)
+        {
+            ++DifferentPixels;
+        }
+    }
+    TestTrue(FString::Printf(TEXT("Independent shapes differ across the output (pixels=%d maxDelta=%.6f)"),
+        DifferentPixels, MaximumDifference), DifferentPixels > 0);
+    for (int32 Branch = 0; Branch < 2; ++Branch)
+    {
+        const TArray<FLinearColor>& Expected = Branch == 0 ? OutA : OutB;
+        TArray<TArray<FLinearColor>> Tiles;
+        for (int32 Row = 0; Row < 3; ++Row)
+            for (int32 Col = 0; Col < 4; ++Col)
+            {
+                TArray<FLinearColor>& Tile = Tiles.AddDefaulted_GetRef();
+                if (!FPrismFullImageProcessor::ExtractTilePixels(
+                    Expected, W, H, Row, Col, 3, 4, Tile)) return false;
+            }
+        TArray<FLinearColor> Rebuilt;
+        if (!FPrismFullImageProcessor::AssembleTilePixels(Tiles, W, H, 3, 4, Rebuilt)) return false;
+        for (int32 I = 0; I < Rebuilt.Num(); ++I)
+            if (Rebuilt[I] != Expected[I])
+            {
+                AddError(FString::Printf(TEXT("Branch %d tile mismatch at %d"), Branch, I));
+                return false;
+            }
+    }
+    return true;
+}

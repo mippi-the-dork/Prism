@@ -29,4 +29,5 @@ public:
     virtual FTG_Name GetDefaultName() const override { return TEXT("Prism Distance Transform"); }
     virtual FText GetTooltipText() const override { return FText::FromString(TEXT("Full-image Euclidean distance, globally correct across TextureGraph tiles. Distance Range controls pixels mapped from the boundary toward black/white (signed) or white (unsigned). Threshold only changes hard masks when it crosses actual pixel values. GPU readback is required.")); }
     virtual void Evaluate(FTG_EvaluationContext* InContext) override;
+private:
 };
