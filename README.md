@@ -133,3 +133,8 @@ Flood Fill labels connected mask islands across the **complete** texture, rather
 
 ### Alpha 62 foundational additions
 Color Space conversions, Extended Math, Color Distance Mask, Vector Field Warp, and Coordinate Field. See `Docs/ALPHA62_FOUNDATIONAL_OPERATIONS.md` for node contracts and verification.
+
+
+### Alpha 64: GPU validation foundation
+
+Adds linear RGBA pixel comparison and an RHI render-target readback smoke test (see `Docs/ALPHA64_GPU_READBACK_FOUNDATION.md`). This is NOT yet a Prism shader-to-CPU GPU parity suite.
