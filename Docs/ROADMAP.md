@@ -1,3 +1,25 @@
+# Prism roadmap (updated Alpha 58)
+
+## Current delivery: Alpha 58 (requires UE build and runtime acceptance)
+
+Eight native TextureGraph operations: Channel Pack, Channel Extract, Brightness Contrast, Hue Saturation, UV Transform, Pixelate, Ordered Dither, and Color Key. Ten new native automation checks for node registration and graph wiring. Details: [ALPHA58_AUTHORING_EXPANSION.md](ALPHA58_AUTHORING_EXPANSION.md).
+
+## Next large authoring pass
+
+1. Slope blur, directional/noise warp, and erosion/edge-wear workflows for procedural surfaces.
+2. Region-based flood-fill mapping and per-island transforms, with repeatable seeds and explicit channel semantics.
+3. Reusable Prism Function starter graphs and library search/category improvements.
+4. GPU end-to-end evaluation tests for graph input -> Prism processing -> native Output, including rapid invalidation, save/reopen and output pixel comparison.
+5. Performance budgets for high-resolution and multi-branch graphs.
+
+## Compatibility and release
+
+- Unreal Engine 5.8 editor plugin, no engine source modifications, no Probe dependency, and no dependency on Digit.
+- Install each source release into a clean `Plugins/Prism` directory. Maintain historical alpha notes and a current handoff doc.
+- Don't assume prior thumbnail failures are fixed in code: Alpha 57 was stable in a clean install, and Digit's numeric graph interception is separately gated.
+
+---
+
 # Prism development roadmap
 
 ## Delivered in 0.1.0-alpha.3

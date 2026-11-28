@@ -6,7 +6,20 @@
 
 
 /** Supported image operations. Distance/Flood Fill have documented finite search radii. */
-enum class EPrismOp : uint8 { Distance, Curve, GradientMap, FloodFill, Sharpen, HighPass, Posterize, SoftThreshold, LevelsRemap, ClampRange, InvertChannels, EdgeOutline, SobelNormal, Emboss, BevelLighting, LocalContrast, BlendModes, GammaCorrection, Morphology, MaskOutline, NormalBlend, NormalNormalize, NormalInvert, DynamicGradient, DirectionalWarp, HeightBlend, TileSeamPreview, CurveAsset, GradientAsset, GradientGenerator, CurveGenerator, NoiseGenerator, PatternGenerator, PatternSampler, CellData, StripeWeave };
+enum class EPrismOp : uint8 { Distance, Curve, GradientMap, FloodFill, Sharpen, HighPass, Posterize, SoftThreshold, LevelsRemap, ClampRange, InvertChannels, EdgeOutline, SobelNormal, Emboss, BevelLighting, LocalContrast, BlendModes, GammaCorrection, Morphology, MaskOutline, NormalBlend, NormalNormalize, NormalInvert, DynamicGradient, DirectionalWarp, HeightBlend, TileSeamPreview, CurveAsset, GradientAsset, GradientGenerator, CurveGenerator, NoiseGenerator, PatternGenerator, PatternSampler, CellData, StripeWeave, ChannelPack, ChannelExtract, BrightnessContrast, HueSaturation, UVTransform, Pixelate, OrderedDither, ColorKey, ChannelShuffle, MathCombine, CompareSelect, ColorRemap, RadialWarp, MultiColorMask, UnaryMath, RangeMap, SmoothstepMask, VectorMath, MaskCombine, PolarWarp, ColorSpace, MathExtended, ColorDistanceMask, VectorFieldWarp, CoordinateField, SlopeBlur };
+
+// Shader/PrismOps.usf dispatches on these numeric IDs. Never renumber existing operations.
+static_assert(static_cast<uint8>(EPrismOp::StripeWeave) == 35, "Preserve legacy operation IDs");
+static_assert(static_cast<uint8>(EPrismOp::ChannelPack) == 36, "Alpha 58 shader mapping changed");
+static_assert(static_cast<uint8>(EPrismOp::ColorKey) == 43, "Alpha 58 shader mapping changed");
+
+static_assert(static_cast<uint8>(EPrismOp::MultiColorMask) == 49, "Alpha59 operation IDs are append-only");
+
+static_assert(static_cast<uint8>(EPrismOp::UnaryMath) == 50 && static_cast<uint8>(EPrismOp::PolarWarp) == 55, "Alpha60 shader IDs must be append-only");
+
+static_assert(static_cast<uint8>(EPrismOp::ColorSpace) == 56 && static_cast<uint8>(EPrismOp::CoordinateField) == 60, "Alpha62 operation IDs must be append-only");
+
+static_assert(static_cast<uint8>(EPrismOp::SlopeBlur) == 61, "Alpha63 new operation ID must be append-only");
 
 struct FPrismOpSettings
 {

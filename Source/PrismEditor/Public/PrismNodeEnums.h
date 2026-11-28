@@ -77,3 +77,57 @@ enum class EPrismStripeMode : uint8
     Checker UMETA(DisplayName="Checker"),
     Weave UMETA(DisplayName="Simple Weave")
 };
+
+/** Source channel for channel extraction and RGBA packing. */
+UENUM(BlueprintType)
+enum class EPrismChannel : uint8
+{
+    Red UMETA(DisplayName="Red"),
+    Green UMETA(DisplayName="Green"),
+    Blue UMETA(DisplayName="Blue"),
+    Alpha UMETA(DisplayName="Alpha"),
+    Luminance UMETA(DisplayName="Luminance")
+};
+
+/** Single-input swizzle sources for RGBA channel output. */
+UENUM(BlueprintType)
+enum class EPrismSwizzleChannel : uint8 { Red, Green, Blue, Alpha, Luminance, Zero, One };
+
+/** Component-wise arithmetic and comparison on two image inputs. */
+UENUM(BlueprintType)
+enum class EPrismMathMode : uint8 { Add, Subtract, Multiply, Divide, Minimum, Maximum, Power, Difference, GreaterThan, LessThan };
+
+/** Unary per-channel math; alpha passes through unchanged. */
+UENUM(BlueprintType)
+enum class EPrismUnaryMode : uint8
+{
+    Absolute, Negate, Reciprocal, Square, SquareRoot, Exponential, Logarithm,
+    Sine, Cosine, Floor, Ceil, Fractional, Sign, Round, Power
+};
+/** How signed mathematical results are stored in an ordinary texture preview. */
+UENUM(BlueprintType)
+enum class EPrismMathEncoding : uint8
+{
+    Raw UMETA(DisplayName="Raw (Preserve Values)"),
+    SignedToUnit UMETA(DisplayName="Signed -1..1 to 0..1"),
+    Absolute UMETA(DisplayName="Absolute Magnitude")
+};
+/** RGB vector operations: scalar results are replicated across RGB; alpha passes through. */
+UENUM(BlueprintType)
+enum class EPrismVectorMode : uint8 { Dot, Distance, Length, Normalize, Cross, Reflect };
+/** Binary mask composition; both inputs are evaluated as grayscale. */
+UENUM(BlueprintType)
+enum class EPrismMaskMode : uint8 { Union, Intersection, Subtract, Exclude, Add, Multiply, Screen, Overlay };
+
+/** Explicit color-space encodings. These are transfer/conversion operations, not gamut/ICC management. */
+UENUM(BlueprintType)
+enum class EPrismColorSpaceMode : uint8 { LinearToSRGB, SRGBToLinear, RGBToHSV, HSVToRGB, RGBToHSL, HSLToRGB };
+/** Two-input component-wise RGB math, alpha from A. */
+UENUM(BlueprintType)
+enum class EPrismExtendedMathMode : uint8 { Modulo, Atan2, Step, AbsoluteDifference, Average, GeometricMean, SignedPower, Hypotenuse, Equal, NotEqual };
+/** Distance measured in normalized RGB or HSV space. */
+UENUM(BlueprintType)
+enum class EPrismColorDistanceMode : uint8 { RGBEuclidean, RGBMaximum, HSVEuclidean };
+/** Coordinate outputs. */
+UENUM(BlueprintType)
+enum class EPrismCoordinateMode : uint8 { UV, CenteredUV, Radial, Angle, Polar };

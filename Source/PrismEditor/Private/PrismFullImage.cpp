@@ -12,7 +12,6 @@
 #include "Transform/Utility/T_CombineTiledBlob.h"
 #include "Model/Mix/MixInterface.h"
 #include "Helper/DataUtil.h"
-#include "Data/RawBuffer.h"
 #include "Helper/Promise.h"
 #include "Async/Async.h"
 #include "Containers/Ticker.h"
@@ -309,14 +308,14 @@ class FPrismFullImageJob final : public Job
                         {
                             check(IsInGameThread());
                             bPublishedValidImage = bSuccess && ReadyBlob.get() != nullptr;
-                            UE_LOG(LogPrismFullImage, Display,
+                            UE_LOG(LogPrismFullImage, Verbose,
                                 TEXT("Stage=ResultOwnership JobId=%lld Source=%p Image=%p Promise=%p Discarded=%d PublishedImage=%d"),
                                 GetJobId(), Source.get(), ReadyBlob.get().get(), Result.get().get(),
                                 IsDiscard() ? 1 : 0, bPublishedValidImage ? 1 : 0);
                             if (Result && ReadyBlob.get() && !Result->IsFinalised())
                             {
                                 Result->CopyResolveLateBound(ReadyBlob.get());
-                                UE_LOG(LogPrismFullImage, Display,
+                                UE_LOG(LogPrismFullImage, Verbose,
                                     TEXT("Stage=PublishedToTextureGraph FXReady=%d"), bSuccess ? 1 : 0);
                             }
                             else if (Result && !Result->IsFinalised())
@@ -326,12 +325,12 @@ class FPrismFullImageJob final : public Job
                                 Result->CopyResolveLateBound(TextureHelper::GetBlack());
                                 bSuccess = false;
                             }
-                            UE_LOG(LogPrismFullImage, Display,
+                            UE_LOG(LogPrismFullImage, Verbose,
                                 TEXT("Stage=FinalizingJob JobId=%lld"), GetJobId());
                             EndNative().then(
                                 [this, JobLifetime, bSuccess, Completion = MoveTemp(Completion)](JobResultPtr) mutable
                                 {
-                                    UE_LOG(LogPrismFullImage, Display,
+                                    UE_LOG(LogPrismFullImage, Verbose,
                                         TEXT("Stage=JobComplete Success=%d"), bSuccess ? 1 : 0);
                                     SetPromise(bSuccess ? 0 : -1);
                                     Completion.set_value(bSuccess ? 0 : -1);
@@ -341,7 +340,7 @@ class FPrismFullImageJob final : public Job
                         if (Result && bReadbackSucceeded && Readback && Readback->GetData())
                         {
                             const BufferDescriptor& Desc = Readback->GetDescriptor();
-                            UE_LOG(LogPrismFullImage, Display,
+                            UE_LOG(LogPrismFullImage, Verbose,
                                 TEXT("Stage=ReadbackComplete Size=%ux%u Channels=%u Format=%d"),
                                 Desc.Width, Desc.Height, Desc.ItemsPerPoint, int32(Desc.Format));
                             const uint64 PixelCount = uint64(Desc.Width) * uint64(Desc.Height);
@@ -356,26 +355,33 @@ class FPrismFullImageJob final : public Job
                                     FPrismFullImageProcessor::Process(Pixels, Desc.Width, Desc.Height,
                                         Op, Settings, Processed) && Processed.Num() == Pixels.Num())
                                 {
-                                    float MinInput = TNumericLimits<float>::Max();
-                                    float MaxInput = TNumericLimits<float>::Lowest();
-                                    for (const FLinearColor& C : Pixels)
+                                    // Full-image min/max sampling was added only for the
+                                    // Alpha 45-56 investigation. Avoid two additional O(N)
+                                    // scans during ordinary interactive editing.
+                                    if (UE_LOG_ACTIVE(LogPrismFullImage, Verbose))
                                     {
-                                        const float Luma = C.R * 0.2126f + C.G * 0.7152f + C.B * 0.0722f;
-                                        MinInput = FMath::Min(MinInput, Luma);
-                                        MaxInput = FMath::Max(MaxInput, Luma);
-                                    }
-                                    float MinOutput = 1.0f, MaxOutput = 0.0f;
-                                    for (const FLinearColor& C : Processed)
-                                    {
-                                        MinOutput = FMath::Min(MinOutput, C.R);
-                                        MaxOutput = FMath::Max(MaxOutput, C.R);
+                                        float MinInput = TNumericLimits<float>::Max();
+                                        float MaxInput = TNumericLimits<float>::Lowest();
+                                        for (const FLinearColor& C : Pixels)
+                                        {
+                                            const float Luma = C.R * 0.2126f + C.G * 0.7152f + C.B * 0.0722f;
+                                            MinInput = FMath::Min(MinInput, Luma);
+                                            MaxInput = FMath::Max(MaxInput, Luma);
+                                        }
+                                        float MinOutput = TNumericLimits<float>::Max();
+                                        float MaxOutput = TNumericLimits<float>::Lowest();
+                                        for (const FLinearColor& C : Processed)
+                                        {
+                                            MinOutput = FMath::Min(MinOutput, C.R);
+                                            MaxOutput = FMath::Max(MaxOutput, C.R);
+                                        }
+                                        UE_LOG(LogPrismFullImage, Verbose,
+                                            TEXT("Stage=CPUProcessed Pixels=%d InputLuma=[%.4f,%.4f] Output=[%.4f,%.4f] Threshold=%.4f RangePx=%.1f MaskChannel=%d Invert=%d"),
+                                            Processed.Num(), MinInput, MaxInput, MinOutput, MaxOutput,
+                                            Settings.Threshold, Settings.DistanceRangePixels,
+                                            int32(Settings.MaskChannel), Settings.bInvertMask ? 1 : 0);
                                     }
                                     const double CPUMilliseconds = 1000.0 * (FPlatformTime::Seconds() - CPUStartTime);
-                                    UE_LOG(LogPrismFullImage, Display,
-                                        TEXT("Stage=CPUProcessed Pixels=%d InputLuma=[%.4f,%.4f] Output=[%.4f,%.4f] Threshold=%.4f RangePx=%.1f MaskChannel=%d Invert=%d"),
-                                        Processed.Num(), MinInput, MaxInput, MinOutput, MaxOutput,
-                                        Settings.Threshold, Settings.DistanceRangePixels,
-                                        int32(Settings.MaskChannel), Settings.bInvertMask ? 1 : 0);
                                     // OutputCopy is tiled in UE 5.8. Publishing a single full-image
                                     // blob causes every native output tile to repeat that image.
                                     // Create spatially correct tiles from the already-global field.
@@ -385,7 +391,7 @@ class FPrismFullImageJob final : public Job
                                     const double TileMilliseconds = 1000.0 * (FPlatformTime::Seconds() - TileStartTime);
                                     if (CPUImage)
                                     {
-                                        UE_LOG(LogPrismFullImage, Display,
+                                        UE_LOG(LogPrismFullImage, Verbose,
                                             TEXT("Stage=TileCPUReady Tiles=%dx%d Width=%u Height=%u Valid=%d"),
                                             int32(CPUImage->Rows()), int32(CPUImage->Cols()),
                                             CPUImage->GetWidth(), CPUImage->GetHeight(),
@@ -393,11 +399,11 @@ class FPrismFullImageJob final : public Job
                                         const uint64 UploadBytes = FPrismFullImageProcessor::UncompressedOutputBytes(Desc.Width, Desc.Height);
                                         const double QueueStartTime = FPlatformTime::Seconds();
                                         const bool bDeferredUpload = CVarPrismDeferFXUpload.GetValueOnGameThread() != 0;
-                                        UE_LOG(LogPrismFullImage, Display,
+                                        UE_LOG(LogPrismFullImage, Verbose,
                                             TEXT("Stage=Performance JobId=%lld Size=%ux%u CPUms=%.3f TilePackms=%.3f UploadCount=%d UploadMiB=%.2f Mode=SerialDirectPack DeferredKickoff=%d"),
                                             GetJobId(), Desc.Width, Desc.Height, CPUMilliseconds, TileMilliseconds, NumOutputRows * NumOutputCols,
                                             double(UploadBytes) / (1024.0 * 1024.0), bDeferredUpload ? 1 : 0);
-                                        UE_LOG(LogPrismFullImage, Display,
+                                        UE_LOG(LogPrismFullImage, Verbose,
                                             TEXT("Stage=FXTransferRequested Tiles=%dx%d"),
                                             NumOutputRows, NumOutputCols);
                                         // This closure retains both the tile memory and the
@@ -408,7 +414,7 @@ class FPrismFullImageJob final : public Job
                                         {
                                             check(IsInGameThread());
                                             const double UploadStartTime = FPlatformTime::Seconds();
-                                            UE_LOG(LogPrismFullImage, Display,
+                                            UE_LOG(LogPrismFullImage, Verbose,
                                                 TEXT("Stage=FXTransferStarted QueueWaitMs=%.3f"),
                                                 1000.0 * (UploadStartTime - QueueStartTime));
                                             // TextureGraph's TiledBlob::TransferTo fires every tile
@@ -483,7 +489,7 @@ class FPrismFullImageJob final : public Job
                                                                     }
                                                                 }
                                                             }
-                                                            UE_LOG(LogPrismFullImage, Display,
+                                                            UE_LOG(LogPrismFullImage, Verbose,
                                                                 TEXT("Stage=FXTransferComplete Success=%d Tiles=%dx%d UploadWallMs=%.3f"),
                                                                 bFXReady ? 1 : 0, CPUImage->Rows(), CPUImage->Cols(),
                                                                 1000.0 * (FPlatformTime::Seconds() - UploadStartTime));
@@ -570,7 +576,7 @@ public:
                         Prepare->AddPrev(std::static_pointer_cast<DeviceNativeTask>(Finaliser));
                 }
             }
-            UE_LOG(LogPrismFullImage, Display,
+            UE_LOG(LogPrismFullImage, Verbose,
                 TEXT("Stage=UpstreamFinaliserDependency Producer=%s Finalisers=%d"),
                 *Producer->GetName(), int32(Producer->GeneratedAfterJobs().size()));
         }
@@ -614,7 +620,7 @@ protected:
     {
         const JobPtr JobLifetime = RunInfo.ThisJob.lock();
         checkf(JobLifetime.get() == this, TEXT("Prism full-image job lost its TextureGraph batch ownership"));
-        UE_LOG(LogPrismFullImage, Display,
+        UE_LOG(LogPrismFullImage, Verbose,
             TEXT("Stage=JobStarted JobId=%lld Source=%p SourceFinal=%d SourceSize=%ux%u"),
             GetJobId(), Source.get(), Source && Source->IsFinalised() ? 1 : 0,
             Source ? Source->GetWidth() : 0, Source ? Source->GetHeight() : 0);
@@ -631,7 +637,7 @@ protected:
             .then([this, JobLifetime](int32) -> AsyncRawBufferPtr
             {
                 check(IsInGameThread());
-                UE_LOG(LogPrismFullImage, Display,
+                UE_LOG(LogPrismFullImage, Verbose,
                     TEXT("Stage=InputDependencyCheck JobId=%lld SourceFinal=%d"),
                     GetJobId(), Source && Source->IsFinalised() ? 1 : 0);
                 if (!Source || !Source->IsFinalised())
@@ -643,7 +649,7 @@ protected:
                 }
                 if (Source->Rows() == 0 || Source->Cols() == 0 || !Source->GetTile(0, 0))
                     return cti::make_ready_continuable(RawBufferPtr());
-                UE_LOG(LogPrismFullImage, Display, TEXT("Stage=ReadbackRequested"));
+                UE_LOG(LogPrismFullImage, Verbose, TEXT("Stage=ReadbackRequested"));
                 return Source->GetTile(0, 0)->Raw();
             })
             .then([this, JobLifetime](RawBufferPtr Raw)
@@ -700,7 +706,7 @@ TiledBlobPtr FPrismFullImageTransform::Create(MixUpdateCyclePtr Cycle, TiledBlob
         Cycle->GetMix()->GetNumYTiles(), Cycle->GetMix()->GetNumXTiles());
     if (Result)
     {
-        UE_LOG(LogPrismFullImage, Display,
+        UE_LOG(LogPrismFullImage, Verbose,
             TEXT("Stage=SpatialTiledOutput Size=%ux%u Tiles=%dx%d"),
             Result->GetWidth(), Result->GetHeight(), int32(Result->Rows()), int32(Result->Cols()));
     }

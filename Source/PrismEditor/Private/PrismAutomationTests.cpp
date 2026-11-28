@@ -53,6 +53,26 @@
 #include "Expressions/Output/TG_Expression_Output.h"
 #include "Helper/DataUtil.h"
 #include "Device/Mem/Device_Mem.h"
+#include "Expressions/PrismExpression_ChannelPack.h"
+#include "Expressions/PrismExpression_ChannelExtract.h"
+#include "Expressions/PrismExpression_BrightnessContrast.h"
+#include "Expressions/PrismExpression_HueSaturation.h"
+#include "Expressions/PrismExpression_UVTransform.h"
+#include "Expressions/PrismExpression_Pixelate.h"
+#include "Expressions/PrismExpression_OrderedDither.h"
+#include "Expressions/PrismExpression_ColorKey.h"
+#include "Expressions/PrismExpression_ChannelShuffle.h"
+#include "Expressions/PrismExpression_MathCombine.h"
+#include "Expressions/PrismExpression_CompareSelect.h"
+#include "Expressions/PrismExpression_ColorRemap.h"
+#include "Expressions/PrismExpression_RadialWarp.h"
+#include "Expressions/PrismExpression_MultiColorMask.h"
+#include "Expressions/PrismExpression_ColorSpace.h"
+#include "Expressions/PrismExpression_MathExtended.h"
+#include "Expressions/PrismExpression_ColorDistanceMask.h"
+#include "Expressions/PrismExpression_VectorFieldWarp.h"
+#include "Expressions/PrismExpression_CoordinateField.h"
+#include "Expressions/PrismExpression_SlopeBlur.h"
 #if WITH_DEV_AUTOMATION_TESTS
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismRegionDerivativesTest, "Prism.Algorithms.RegionDerivedChannelsCPU",
@@ -2182,6 +2202,487 @@ bool FPrismUploadKickoffToggle42::RunTest(const FString& Parameters)
     return Toggle != nullptr;
 }
 
+
+// Alpha 58: artist-facing GPU node registrations and parameter default invariants.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismChannelPackNode58, "Prism.Nodes.ChannelPack.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismChannelPackNode58::RunTest(const FString& Parameters)
+{
+    UPrismExpression_ChannelPack* Node = NewObject<UPrismExpression_ChannelPack>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Native TextureGraph signature valid"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected native category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismChannelExtractNode58, "Prism.Nodes.ChannelExtract.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismChannelExtractNode58::RunTest(const FString& Parameters)
+{
+    UPrismExpression_ChannelExtract* Node = NewObject<UPrismExpression_ChannelExtract>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Native TextureGraph signature valid"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected native category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismBrightnessContrastNode58, "Prism.Nodes.BrightnessContrast.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismBrightnessContrastNode58::RunTest(const FString& Parameters)
+{
+    UPrismExpression_BrightnessContrast* Node = NewObject<UPrismExpression_BrightnessContrast>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Native TextureGraph signature valid"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected native category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismHueSaturationNode58, "Prism.Nodes.HueSaturation.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismHueSaturationNode58::RunTest(const FString& Parameters)
+{
+    UPrismExpression_HueSaturation* Node = NewObject<UPrismExpression_HueSaturation>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Native TextureGraph signature valid"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected native category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismUVTransformNode58, "Prism.Nodes.UVTransform.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismUVTransformNode58::RunTest(const FString& Parameters)
+{
+    UPrismExpression_UVTransform* Node = NewObject<UPrismExpression_UVTransform>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Native TextureGraph signature valid"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected native category"), Node->GetCategory(), TG_Category::Filter);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismPixelateNode58, "Prism.Nodes.Pixelate.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismPixelateNode58::RunTest(const FString& Parameters)
+{
+    UPrismExpression_Pixelate* Node = NewObject<UPrismExpression_Pixelate>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Native TextureGraph signature valid"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected native category"), Node->GetCategory(), TG_Category::Filter);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismOrderedDitherNode58, "Prism.Nodes.OrderedDither.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismOrderedDitherNode58::RunTest(const FString& Parameters)
+{
+    UPrismExpression_OrderedDither* Node = NewObject<UPrismExpression_OrderedDither>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Native TextureGraph signature valid"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected native category"), Node->GetCategory(), TG_Category::Filter);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismColorKeyNode58, "Prism.Nodes.ColorKey.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismColorKeyNode58::RunTest(const FString& Parameters)
+{
+    UPrismExpression_ColorKey* Node = NewObject<UPrismExpression_ColorKey>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Native TextureGraph signature valid"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected native category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+
+// Alpha 58: exercise new node connectivity via native graph APIs, not a mock graph.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismNewAuthoringGraph58,
+    "Prism.Integration.Alpha58AuthoringChain",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismNewAuthoringGraph58::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Adjust = Graph->CreateExpressionNode(UPrismExpression_HueSaturation::StaticClass());
+    UTG_Node* Pixel = Graph->CreateExpressionNode(UPrismExpression_Pixelate::StaticClass());
+    UTG_Node* Extract = Graph->CreateExpressionNode(UPrismExpression_ChannelExtract::StaticClass());
+    UTG_Node* Out = Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if (!Adjust || !Pixel || !Extract || !Out) { AddError(TEXT("Failed to create native Alpha58 nodes")); return false; }
+    FTG_Name OutputPin = TEXT("Output");
+    FTG_Name InputPin = TEXT("Input");
+    FTG_Name SourcePin = TEXT("Source");
+    TestTrue(TEXT("Hue into pixelate"), Graph->Connect(*Adjust, OutputPin, *Pixel, InputPin));
+    TestTrue(TEXT("Pixelate into extract"), Graph->Connect(*Pixel, OutputPin, *Extract, InputPin));
+    TestTrue(TEXT("Extract into native Output"), Graph->Connect(*Extract, OutputPin, *Out, SourcePin));
+    TestTrue(TEXT("Native output connected"), Out->GetPin(FName(TEXT("Source"))) && Out->GetPin(FName(TEXT("Source")))->IsConnected());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismChannelPackGraph58,
+    "Prism.Integration.Alpha58ChannelPacking",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismChannelPackGraph58::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* SourceA = Graph->CreateExpressionNode(UPrismExpression_BrightnessContrast::StaticClass());
+    UTG_Node* SourceB = Graph->CreateExpressionNode(UPrismExpression_HueSaturation::StaticClass());
+    UTG_Node* Pack = Graph->CreateExpressionNode(UPrismExpression_ChannelPack::StaticClass());
+    if (!SourceA || !SourceB || !Pack) return false;
+    FTG_Name OutputPin = TEXT("Output");
+    FTG_Name RedPin = TEXT("Red");
+    FTG_Name BluePin = TEXT("Blue");
+    TestTrue(TEXT("Red connection"), Graph->Connect(*SourceA, OutputPin, *Pack, RedPin));
+    TestTrue(TEXT("Blue connection"), Graph->Connect(*SourceB, OutputPin, *Pack, BluePin));
+    TestTrue(TEXT("Distinct input pins"), Pack->GetPin(FName(TEXT("Red"))) != Pack->GetPin(FName(TEXT("Blue"))));
+    TestEqual(TEXT("Red default selector"), static_cast<uint8>(GetDefault<UPrismExpression_ChannelPack>()->RedChannel), static_cast<uint8>(EPrismChannel::Red));
+    return true;
+}
+
+
+#include "Expressions/PrismExpression_UnaryMath.h"
+#include "Expressions/PrismExpression_RangeMap.h"
+#include "Expressions/PrismExpression_SmoothstepMask.h"
+#include "Expressions/PrismExpression_VectorMath.h"
+#include "Expressions/PrismExpression_MaskCombine.h"
+#include "Expressions/PrismExpression_PolarWarp.h"
+
+// Alpha 59: conventional atomic primitives with native graph schemas.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismChannelShuffle59, "Prism.Nodes.ChannelShuffle.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismChannelShuffle59::RunTest(const FString& Parameters)
+{
+    auto* Node = NewObject<UPrismExpression_ChannelShuffle>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismMathCombine59, "Prism.Nodes.MathCombine.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismMathCombine59::RunTest(const FString& Parameters)
+{
+    auto* Node = NewObject<UPrismExpression_MathCombine>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismCompareSelect59, "Prism.Nodes.CompareSelect.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismCompareSelect59::RunTest(const FString& Parameters)
+{
+    auto* Node = NewObject<UPrismExpression_CompareSelect>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismColorRemap59, "Prism.Nodes.ColorRemap.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismColorRemap59::RunTest(const FString& Parameters)
+{
+    auto* Node = NewObject<UPrismExpression_ColorRemap>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismRadialWarp59, "Prism.Nodes.RadialWarp.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismRadialWarp59::RunTest(const FString& Parameters)
+{
+    auto* Node = NewObject<UPrismExpression_RadialWarp>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Filter);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismMultiColorMask59, "Prism.Nodes.MultiColorMask.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismMultiColorMask59::RunTest(const FString& Parameters)
+{
+    auto* Node = NewObject<UPrismExpression_MultiColorMask>(GetTransientPackage());
+    TestNotNull(TEXT("Node constructed"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFoundationalChain59, "Prism.Integration.Alpha59FoundationalChain", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFoundationalChain59::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph = NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Shuffle = Graph->CreateExpressionNode(UPrismExpression_ChannelShuffle::StaticClass());
+    UTG_Node* Math = Graph->CreateExpressionNode(UPrismExpression_MathCombine::StaticClass());
+    UTG_Node* Select = Graph->CreateExpressionNode(UPrismExpression_CompareSelect::StaticClass());
+    UTG_Node* Mask = Graph->CreateExpressionNode(UPrismExpression_MultiColorMask::StaticClass());
+    UTG_Node* Output = Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if (!Shuffle || !Math || !Select || !Mask || !Output) { AddError(TEXT("Native graph construction failed")); return false; }
+    FTG_Name OutPin = TEXT("Output");
+    TestTrue(TEXT("Shuffle into math A"), Graph->Connect(*Shuffle, OutPin, *Math, FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Shuffle into math B"), Graph->Connect(*Shuffle, OutPin, *Math, FTG_Name(TEXT("InputB"))));
+    TestTrue(TEXT("Math into select A"), Graph->Connect(*Math, OutPin, *Select, FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Shuffle into select B"), Graph->Connect(*Shuffle, OutPin, *Select, FTG_Name(TEXT("InputB"))));
+    TestTrue(TEXT("Shuffle into mask"), Graph->Connect(*Shuffle, OutPin, *Mask, FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Mask into select mask"), Graph->Connect(*Mask, OutPin, *Select, FTG_Name(TEXT("Mask"))));
+    TestTrue(TEXT("Select into output"), Graph->Connect(*Select, OutPin, *Output, FTG_Name(TEXT("Source"))));
+    return true;
+}
+
+
+// Alpha 60: foundational operation registration and reflected defaults.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismUnaryMath60, "Prism.Nodes.UnaryMath.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismUnaryMath60::RunTest(const FString& Parameters)
+{
+    auto* Node=NewObject<UPrismExpression_UnaryMath>(GetTransientPackage());
+    TestNotNull(TEXT("Node exists"), Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismRangeMap60, "Prism.Nodes.RangeMap.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismRangeMap60::RunTest(const FString& Parameters)
+{
+    auto* Node=NewObject<UPrismExpression_RangeMap>(GetTransientPackage());
+    TestNotNull(TEXT("Node exists"), Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismSmoothstepMask60, "Prism.Nodes.SmoothstepMask.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismSmoothstepMask60::RunTest(const FString& Parameters)
+{
+    auto* Node=NewObject<UPrismExpression_SmoothstepMask>(GetTransientPackage());
+    TestNotNull(TEXT("Node exists"), Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismVectorMath60, "Prism.Nodes.VectorMath.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismVectorMath60::RunTest(const FString& Parameters)
+{
+    auto* Node=NewObject<UPrismExpression_VectorMath>(GetTransientPackage());
+    TestNotNull(TEXT("Node exists"), Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismMaskCombine60, "Prism.Nodes.MaskCombine.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismMaskCombine60::RunTest(const FString& Parameters)
+{
+    auto* Node=NewObject<UPrismExpression_MaskCombine>(GetTransientPackage());
+    TestNotNull(TEXT("Node exists"), Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismPolarWarp60, "Prism.Nodes.PolarWarp.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismPolarWarp60::RunTest(const FString& Parameters)
+{
+    auto* Node=NewObject<UPrismExpression_PolarWarp>(GetTransientPackage());
+    TestNotNull(TEXT("Node exists"), Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Expected category"), Node->GetCategory(), TG_Category::Filter);
+    return true;
+}
+
+// Alpha 61: math editor contract. These checks are NOT GPU pixel readback tests.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismUnaryMathAuthoring61, "Prism.Math.Unary.AuthoringContract", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismUnaryMathAuthoring61::RunTest(const FString& Parameters)
+{
+    UPrismExpression_UnaryMath* Node = NewObject<UPrismExpression_UnaryMath>(GetTransientPackage());
+    TestNotNull(TEXT("Unary expression"), Node);
+    if (!Node) return false;
+    TestEqual(TEXT("Default mathematical operation"), Node->Mode, EPrismUnaryMode::Absolute);
+    TestEqual(TEXT("Existing exponent value is preserved"), Node->Parameter, 2.0f);
+    TestEqual(TEXT("Default encoding retains values"), Node->ResultEncoding, EPrismMathEncoding::Raw);
+    const FProperty* Exponent = FindFProperty<FProperty>(UPrismExpression_UnaryMath::StaticClass(), GET_MEMBER_NAME_CHECKED(UPrismExpression_UnaryMath, Parameter));
+    TestNotNull(TEXT("Power exponent reflected"), Exponent);
+    if (Exponent)
+    {
+        TestEqual(TEXT("Friendly power label"), Exponent->GetMetaData(TEXT("DisplayName")), FString(TEXT("Power Exponent")));
+        TestEqual(TEXT("TextureGraph display pin is Power Exponent"), Exponent->GetMetaData(TEXT("PinDisplayName")), FString(TEXT("Power Exponent")));
+        // The compiler can normalize EditCondition metadata differently between engine versions.
+        // The conditional visibility itself must be inspected in native TextureGraph during manual QA.
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismVectorMathAuthoring61, "Prism.Math.Vector.AuthoringContract", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismVectorMathAuthoring61::RunTest(const FString& Parameters)
+{
+    UPrismExpression_VectorMath* Node = NewObject<UPrismExpression_VectorMath>(GetTransientPackage());
+    TestNotNull(TEXT("Vector expression"), Node);
+    if (!Node) return false;
+    TestEqual(TEXT("Default operation"), Node->Mode, EPrismVectorMode::Dot);
+    TestFalse(TEXT("Normalization is opt-in"), Node->NormalizeInputs);
+    TestEqual(TEXT("Default encoding retains values"), Node->ResultEncoding, EPrismMathEncoding::Raw);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismVectorMathReference61, "Prism.Math.Vector.ReferenceValuesCPU", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismVectorMathReference61::RunTest(const FString& Parameters)
+{
+    // Independent CPU reference, validating the documented expected values, not shader execution.
+    const FVector3f A(1.f, 0.f, 0.f), B(0.f, 1.f, 0.f);
+    TestEqual(TEXT("Orthogonal dot"), FVector3f::DotProduct(A, B), 0.f);
+    TestTrue(TEXT("Orthogonal distance sqrt 2"), FMath::IsNearlyEqual((A-B).Length(), FMath::Sqrt(2.f)));
+    TestTrue(TEXT("Red length 1"), FMath::IsNearlyEqual(A.Length(), 1.f));
+    TestTrue(TEXT("Cross red x green gives blue"), FVector3f::CrossProduct(A,B).Equals(FVector3f(0.f,0.f,1.f)));
+    const FVector3f SameNormal = A - 2.f * FVector3f::DotProduct(A,A) * A;
+    TestTrue(TEXT("Reflection across red normal is negative red"), SameNormal.Equals(FVector3f(-1.f,0.f,0.f)));
+    const FVector3f SignedToUnit = SameNormal * 0.5f + FVector3f(0.5f,0.5f,0.5f);
+    TestTrue(TEXT("Signed encoding shows negative red"), SignedToUnit.Equals(FVector3f(0.f,0.5f,0.5f)));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismUnaryMathReference61, "Prism.Math.Unary.ReferenceValuesCPU", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismUnaryMathReference61::RunTest(const FString& Parameters)
+{
+    // Independent CPU reference for the exact visual expectations in ALPHA61_MATH_CONTRACT.md.
+    constexpr float V = 0.25f;
+    TestTrue(TEXT("Square"), FMath::IsNearlyEqual(V*V, 0.0625f));
+    TestTrue(TEXT("Square root"), FMath::IsNearlyEqual(FMath::Sqrt(V), 0.5f));
+    TestTrue(TEXT("Fractional value"), FMath::IsNearlyEqual(FMath::Frac(V), 0.25f));
+    TestTrue(TEXT("Power exponent 2"), FMath::IsNearlyEqual(FMath::Pow(V,2.f), 0.0625f));
+    TestTrue(TEXT("Negate signed encoding"), FMath::IsNearlyEqual(-V*0.5f+0.5f, 0.375f));
+    TestTrue(TEXT("Cosine uses radians"), FMath::IsNearlyEqual(FMath::Cos(0.f), 1.f));
+    TestTrue(TEXT("Sine uses radians"), FMath::IsNearlyEqual(FMath::Sin(0.f), 0.f));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismFoundationsGraph60, "Prism.Integration.Alpha60FoundationsChain", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismFoundationsGraph60::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph=NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Unary=Graph->CreateExpressionNode(UPrismExpression_UnaryMath::StaticClass());
+    UTG_Node* Range=Graph->CreateExpressionNode(UPrismExpression_RangeMap::StaticClass());
+    UTG_Node* Smooth=Graph->CreateExpressionNode(UPrismExpression_SmoothstepMask::StaticClass());
+    UTG_Node* Vector=Graph->CreateExpressionNode(UPrismExpression_VectorMath::StaticClass());
+    UTG_Node* Mask=Graph->CreateExpressionNode(UPrismExpression_MaskCombine::StaticClass());
+    UTG_Node* Polar=Graph->CreateExpressionNode(UPrismExpression_PolarWarp::StaticClass());
+    UTG_Node* Output=Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if(!Unary||!Range||!Smooth||!Vector||!Mask||!Polar||!Output){AddError(TEXT("Unable to instantiate graph")); return false;}
+    const FTG_Name Out=TEXT("Output");
+    TestTrue(TEXT("Unary to Range"),Graph->Connect(*Unary,Out,*Range,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Range to Smooth"),Graph->Connect(*Range,Out,*Smooth,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Range to Vector A"),Graph->Connect(*Range,Out,*Vector,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Unary to Vector B"),Graph->Connect(*Unary,Out,*Vector,FTG_Name(TEXT("InputB"))));
+    TestTrue(TEXT("Smooth to Mask A"),Graph->Connect(*Smooth,Out,*Mask,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Vector to Mask B"),Graph->Connect(*Vector,Out,*Mask,FTG_Name(TEXT("InputB"))));
+    TestTrue(TEXT("Mask to Polar"),Graph->Connect(*Mask,Out,*Polar,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Polar to Output"),Graph->Connect(*Polar,Out,*Output,FTG_Name(TEXT("Source"))));
+    return true;
+}
+
+// Alpha62 registrations, references, and topology. GPU execution remains a separate acceptance gate.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismColorSpace62, "Prism.Nodes.ColorSpace.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismColorSpace62::RunTest(const FString& Parameters)
+{
+    UPrismExpression_ColorSpace* Node=NewObject<UPrismExpression_ColorSpace>(GetTransientPackage());
+    TestNotNull(TEXT("Native ColorSpace expression"),Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid signature"),Node->GetSignature().IsValid());
+    TestEqual(TEXT("Native category"),Node->GetCategory(),TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismMathExtended62, "Prism.Nodes.MathExtended.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismMathExtended62::RunTest(const FString& Parameters)
+{
+    UPrismExpression_MathExtended* Node=NewObject<UPrismExpression_MathExtended>(GetTransientPackage());
+    TestNotNull(TEXT("Native MathExtended expression"),Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid signature"),Node->GetSignature().IsValid());
+    TestEqual(TEXT("Native category"),Node->GetCategory(),TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismColorDistanceMask62, "Prism.Nodes.ColorDistanceMask.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismColorDistanceMask62::RunTest(const FString& Parameters)
+{
+    UPrismExpression_ColorDistanceMask* Node=NewObject<UPrismExpression_ColorDistanceMask>(GetTransientPackage());
+    TestNotNull(TEXT("Native ColorDistanceMask expression"),Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid signature"),Node->GetSignature().IsValid());
+    TestEqual(TEXT("Native category"),Node->GetCategory(),TG_Category::Adjustment);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismVectorFieldWarp62, "Prism.Nodes.VectorFieldWarp.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismVectorFieldWarp62::RunTest(const FString& Parameters)
+{
+    UPrismExpression_VectorFieldWarp* Node=NewObject<UPrismExpression_VectorFieldWarp>(GetTransientPackage());
+    TestNotNull(TEXT("Native VectorFieldWarp expression"),Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid signature"),Node->GetSignature().IsValid());
+    TestEqual(TEXT("Native category"),Node->GetCategory(),TG_Category::Filter);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrismCoordinateField62, "Prism.Nodes.CoordinateField.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrismCoordinateField62::RunTest(const FString& Parameters)
+{
+    UPrismExpression_CoordinateField* Node=NewObject<UPrismExpression_CoordinateField>(GetTransientPackage());
+    TestNotNull(TEXT("Native CoordinateField expression"),Node);
+    if(!Node) return false;
+    TestTrue(TEXT("Valid signature"),Node->GetSignature().IsValid());
+    TestEqual(TEXT("Native category"),Node->GetCategory(),TG_Category::Procedural);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism62ColorContracts, "Prism.Foundation.ColorConversionReferenceCPU", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrism62ColorContracts::RunTest(const FString& Parameters)
+{
+    // Explicit CPU golden values: does not execute GPU shaders.
+    auto Encode=[](float C){return C<=0.0031308f?12.92f*C:1.055f*FMath::Pow(C,1.f/2.4f)-0.055f;};
+    auto Decode=[](float C){return C<=0.04045f?C/12.92f:FMath::Pow((C+0.055f)/1.055f,2.4f);};
+    TestTrue(TEXT("Linear 0.5 encodes to sRGB 0.735356"),FMath::IsNearlyEqual(Encode(0.5f),0.735356f,0.00001f));
+    TestTrue(TEXT("sRGB 0.735356 decodes to linear 0.5"),FMath::IsNearlyEqual(Decode(0.735356f),0.5f,0.00001f));
+    TestTrue(TEXT("Zero exact"),FMath::IsNearlyZero(Encode(0.f)));
+    TestTrue(TEXT("One approximately equals one (float transfer)"),FMath::IsNearlyEqual(Encode(1.f),1.f,0.00001f));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism62ExtendedContracts, "Prism.Foundation.ExtendedMathReferenceCPU", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrism62ExtendedContracts::RunTest(const FString& Parameters)
+{
+    // Independent reference expected values, not GPU pixel readback.
+    TestTrue(TEXT("Modulo .75 mod .5 = .25"),FMath::IsNearlyEqual(0.75f-FMath::FloorToFloat(0.75f/0.5f)*0.5f,0.25f));
+    TestTrue(TEXT("Atan2(1,0) radians"),FMath::IsNearlyEqual(FMath::Atan2(1.f,0.f),PI*0.5f));
+    TestTrue(TEXT("Geometric mean"),FMath::IsNearlyEqual(FMath::Sqrt(.25f*1.f),.5f));
+    TestTrue(TEXT("Signed power"),FMath::IsNearlyEqual(FMath::Sign(-.5f)*FMath::Pow(FMath::Abs(-.5f),2.f),-.25f));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism62Authoring, "Prism.Foundation.AuthoringContract", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrism62Authoring::RunTest(const FString& Parameters)
+{
+    const FProperty* Exponent=FindFProperty<FProperty>(UPrismExpression_UnaryMath::StaticClass(),GET_MEMBER_NAME_CHECKED(UPrismExpression_UnaryMath,Parameter));
+    TestNotNull(TEXT("Existing serialized exponent remains"),Exponent);
+    if(Exponent) TestEqual(TEXT("Native TextureGraph pin label override"),Exponent->GetMetaData(TEXT("PinDisplayName")),FString(TEXT("Power Exponent")));
+    UPrismExpression_VectorFieldWarp* Warp=NewObject<UPrismExpression_VectorFieldWarp>();
+    TestEqual(TEXT("Warp default strength pixels"),Warp->StrengthPixels,16.f);
+    TestFalse(TEXT("Warp defaults to bilinear"),Warp->Nearest);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism62GraphChain, "Prism.Integration.Alpha62FoundationalChain", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrism62GraphChain::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph=NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Coordinates=Graph->CreateExpressionNode(UPrismExpression_CoordinateField::StaticClass());
+    UTG_Node* Color=Graph->CreateExpressionNode(UPrismExpression_ColorSpace::StaticClass());
+    UTG_Node* Extended=Graph->CreateExpressionNode(UPrismExpression_MathExtended::StaticClass());
+    UTG_Node* Mask=Graph->CreateExpressionNode(UPrismExpression_ColorDistanceMask::StaticClass());
+    UTG_Node* Warp=Graph->CreateExpressionNode(UPrismExpression_VectorFieldWarp::StaticClass());
+    UTG_Node* Output=Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if(!Coordinates||!Color||!Extended||!Mask||!Warp||!Output){AddError(TEXT("Node creation failed"));return false;}
+    const FTG_Name Out=TEXT("Output");
+    TestTrue(TEXT("Coordinates to Color Space"),Graph->Connect(*Coordinates,Out,*Color,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Color to Math A"),Graph->Connect(*Color,Out,*Extended,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Coordinates to Math B"),Graph->Connect(*Coordinates,Out,*Extended,FTG_Name(TEXT("InputB"))));
+    TestTrue(TEXT("Math to Color Distance"),Graph->Connect(*Extended,Out,*Mask,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Mask to Warp source"),Graph->Connect(*Mask,Out,*Warp,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Coordinates to Warp field"),Graph->Connect(*Coordinates,Out,*Warp,FTG_Name(TEXT("InputB"))));
+    TestTrue(TEXT("Warp to native output"),Graph->Connect(*Warp,Out,*Output,FTG_Name(TEXT("Source"))));
+    return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
 
 // Alpha 44: compare the parallel production transform with the unchanged
@@ -2418,3 +2919,53 @@ bool FPrismIndependentBranches50::RunTest(const FString& Parameters)
     }
     return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+// Alpha 63: shader mathematical references and new-node authoring tests. Not GPU readbacks.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism63SlopeBlurRegistration, "Prism.Nodes.SlopeBlur.Registration", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrism63SlopeBlurRegistration::RunTest(const FString& Parameters)
+{
+    UPrismExpression_SlopeBlur* Node = NewObject<UPrismExpression_SlopeBlur>(GetTransientPackage());
+    TestNotNull(TEXT("Slope Blur exists"), Node);
+    if (!Node) return false;
+    TestTrue(TEXT("Valid native signature"), Node->GetSignature().IsValid());
+    TestEqual(TEXT("Filter category"), Node->GetCategory(), TG_Category::Filter);
+    TestEqual(TEXT("Default sample budget"), Node->Samples, 4);
+    TestTrue(TEXT("Zero strength is legal"), Node->StrengthPixels >= 0.f);
+    const FProperty* Height = FindFProperty<FProperty>(UPrismExpression_SlopeBlur::StaticClass(), GET_MEMBER_NAME_CHECKED(UPrismExpression_SlopeBlur, InputB));
+    TestNotNull(TEXT("Height input exists"), Height);
+    if (Height) TestEqual(TEXT("Height pin label"), Height->GetMetaData(TEXT("PinDisplayName")), FString(TEXT("Height")));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism63SlopeBlurGraph, "Prism.Integration.SlopeBlurNativeGraph", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrism63SlopeBlurGraph::RunTest(const FString& Parameters)
+{
+    UTG_Graph* Graph=NewObject<UTG_Graph>(GetTransientPackage());
+    UTG_Node* Coordinates=Graph->CreateExpressionNode(UPrismExpression_CoordinateField::StaticClass());
+    UTG_Node* Blur=Graph->CreateExpressionNode(UPrismExpression_SlopeBlur::StaticClass());
+    UTG_Node* Out=Graph->CreateExpressionNode(UTG_Expression_Output::StaticClass());
+    if(!Coordinates || !Blur || !Out) { AddError(TEXT("Failed to construct slope blur graph")); return false; }
+    TestTrue(TEXT("Color channel connection"),Graph->Connect(*Coordinates,FTG_Name(TEXT("Output")),*Blur,FTG_Name(TEXT("Input"))));
+    TestTrue(TEXT("Height channel connection"),Graph->Connect(*Coordinates,FTG_Name(TEXT("Output")),*Blur,FTG_Name(TEXT("InputB"))));
+    TestTrue(TEXT("Native Output connection"),Graph->Connect(*Blur,FTG_Name(TEXT("Output")),*Out,FTG_Name(TEXT("Source"))));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism63ColorWarpReference, "Prism.Foundation.ColorWarpReferenceCPU", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPrism63ColorWarpReference::RunTest(const FString& Parameters)
+{
+    // Pure red and blue are 1/3 of the hue wheel apart; circular hue is doubled,
+    // and the resulting distance is normalized by sqrt(3).
+    const float RedBlueDistance=(2.f/3.f)/FMath::Sqrt(3.f);
+    TestTrue(TEXT("HSV red-blue distance ~0.3849"),FMath::IsNearlyEqual(RedBlueDistance,0.38490018f,0.00001f));
+    TestTrue(TEXT("Tolerance 0.1 excludes blue"),RedBlueDistance>0.1f+0.05f);
+    TestTrue(TEXT("Tolerance 0.5 includes blue"),RedBlueDistance<0.5f);
+    const FVector2f Neutral(0.5f,0.5f);
+    const FVector2f Horizontal(1.f,0.5f);
+    const FVector2f Vertical(0.5f,1.f);
+    const auto Displace=[](const FVector2f Field,float Strength){return (Field-FVector2f(0.5f,0.5f))*2.f*Strength;};
+    TestTrue(TEXT("Neutral field is zero"),Displace(Neutral,32.f).IsNearlyZero());
+    TestTrue(TEXT("Horizontal field is 32 pixels"),(Displace(Horizontal,32.f)-FVector2f(32.f,0.f)).IsNearlyZero());
+    TestTrue(TEXT("Vertical field is 32 pixels"),(Displace(Vertical,32.f)-FVector2f(0.f,32.f)).IsNearlyZero());
+    return true;
+}
+#endif // WITH_DEV_AUTOMATION_TESTS

@@ -1,3 +1,7 @@
+## Alpha 58 authoring expansion (UE build validation pending)
+
+Adds eight TextureGraph expressions: **Channel Pack, Channel Extract, Brightness Contrast, Hue Saturation, UV Transform, Pixelate, Ordered Dither, and Color Key**. See [Alpha 58 details](Docs/ALPHA58_AUTHORING_EXPANSION.md) for setup, behavior and verification. Existing render paths are unchanged.
+
 # Prism
 
 Prism expands Unreal Engine's TextureGraph with a searchable reusable-graph library and native procedural processing nodes. It does not replace or modify TextureGraph or change existing graph assets.
@@ -126,3 +130,6 @@ Prism Distance Transform and Flood Fill now use an asynchronous whole-image proc
 ## Flood Fill authoring (Alpha 35)
 
 Flood Fill labels connected mask islands across the **complete** texture, rather than separately per GPU tile. **Include Diagonal Neighbors** controls whether pixels touching only at corners count as one island. **Minimum Region Pixels** filters small isolated noise; default 1 preserves old graphs. The Channel selector includes per-island random grayscale, IDs, positions, gradients, area, centroid and bounding-box measurements, plus fill ratio, aspect ratio, perimeter, compactness, centroid distance and radial gradient. **Seed** affects only Random Grayscale. See [Docs/ALPHA35_FLOOD_FILL_AUTHORING_AND_REGION_DATA.md](Docs/ALPHA35_FLOOD_FILL_AUTHORING_AND_REGION_DATA.md).
+
+### Alpha 62 foundational additions
+Color Space conversions, Extended Math, Color Distance Mask, Vector Field Warp, and Coordinate Field. See `Docs/ALPHA62_FOUNDATIONAL_OPERATIONS.md` for node contracts and verification.

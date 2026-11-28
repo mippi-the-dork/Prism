@@ -24,6 +24,49 @@ float4 Sample5;
 float4 Sample6;
 float4 Sample7;
 
+
+// Alpha62: RGB<->HSV and RGB<->HSL conversions operate on linear stored channel values.
+float3 PrismRGBToHSV(float3 c)
+{
+    float mx=max(c.r,max(c.g,c.b)), mn=min(c.r,min(c.g,c.b));
+    float d=mx-mn, h=0.0;
+    if(d>0.0000001)
+    {
+        if(mx==c.r) h=(c.g-c.b)/d;
+        else if(mx==c.g) h=2.0+(c.b-c.r)/d;
+        else h=4.0+(c.r-c.g)/d;
+        h=frac(h/6.0+1.0);
+    }
+    return float3(h,mx>0.0000001?d/mx:0.0,mx);
+}
+float3 PrismHSVToRGB(float3 hsv)
+{
+    float3 v=saturate(hsv), p=abs(frac(v.xxx+float3(0.0,2.0/3.0,1.0/3.0))*6.0-3.0);
+    return v.z*lerp(float3(1,1,1),saturate(p-1.0),v.y);
+}
+float3 PrismRGBToHSL(float3 c)
+{
+    float mx=max(c.r,max(c.g,c.b)), mn=min(c.r,min(c.g,c.b));
+    float d=mx-mn, l=0.5*(mx+mn), h=PrismRGBToHSV(c).x;
+    return float3(h,d>0.0000001?d/max(0.0000001,1.0-abs(2.0*l-1.0)):0.0,l);
+}
+float3 PrismHSLToRGB(float3 hsl)
+{
+    float3 c=saturate(hsl);
+    float chroma=(1.0-abs(2.0*c.z-1.0))*c.y;
+    return PrismHSVToRGB(float3(c.x,chroma/max(0.0000001,c.z+0.5*chroma),c.z+0.5*chroma));
+}
+float3 PrismSRGBEncode(float3 x)
+{
+    x=max(x,0.0);
+    return lerp(12.92*x,1.055*pow(x,1.0/2.4)-0.055,step(0.0031308,x));
+}
+float3 PrismSRGBDecode(float3 x)
+{
+    x=max(x,0.0);
+    return lerp(x/12.92,pow((x+0.055)/1.055,2.4),step(0.04045,x));
+}
+
 float PrismHash(float2 p, float seed)
 {
     return frac(sin(dot(p,float2(127.1,311.7))+seed*0.113)*43758.5453123);
@@ -467,6 +510,331 @@ float4 FSH_PrismOp(float2 LocalUV:TEXCOORD0):SV_Target0
         float highlight=over<0.5 ? y : x;
         float v=saturate(strand*(0.55+0.45*highlight));
         return float4(v,v,v,1.0);
+    }
+    if(Operation==36) // Channel pack: independent source selections, no implicit premultiplication
+    {
+        float4 a=src;
+        float4 b=InputB.SampleLevel(SamplerStates_Linear_Clamp,uv,0);
+        float4 c=InputC.SampleLevel(SamplerStates_Linear_Clamp,uv,0);
+        float4 d=InputD.SampleLevel(SamplerStates_Linear_Clamp,uv,0);
+        int4 channels=clamp((int4)round(ColorA),0,4);
+        float r=channels.x==4?Luma(a.rgb):a[channels.x];
+        float g=channels.y==4?Luma(b.rgb):b[channels.y];
+        float bl=channels.z==4?Luma(c.rgb):c[channels.z];
+        float al=channels.w==4?Luma(d.rgb):d[channels.w];
+        return float4(r,g,bl,al);
+    }
+    if(Operation==37) // Channel extract
+    {
+        int channel=clamp((int)round(Amount),0,4);
+        float v=channel==4?val:src[channel];
+        v=Strength>0.5?1.0-v:v;
+        return float4(v,v,v,1.0);
+    }
+    if(Operation==38) // Brightness and contrast: -1 is flat, 0 identity
+    {
+        float contrast=max(0.0,1.0+ColorA.y);
+        float3 rgb=(src.rgb-ColorA.z)*contrast+ColorA.z+ColorA.x;
+        return float4(saturate(rgb),src.a);
+    }
+    if(Operation==39) // Hue rotation in YIQ; saturation around Rec.709 luminance
+    {
+        float angle=ColorA.x*0.01745329252;
+        float yiqY=dot(src.rgb,float3(0.299,0.587,0.114));
+        float yiqI=dot(src.rgb,float3(0.596,-0.274,-0.322));
+        float yiqQ=dot(src.rgb,float3(0.211,-0.523,0.312));
+        float hI=yiqI*cos(angle)-yiqQ*sin(angle);
+        float hQ=yiqI*sin(angle)+yiqQ*cos(angle);
+        float3 rotated=float3(yiqY+0.956*hI+0.621*hQ,
+                              yiqY-0.272*hI-0.647*hQ,
+                              yiqY-1.106*hI+1.703*hQ);
+        float light=Luma(rotated);
+        float3 rgb=lerp(light.xxx,rotated,saturate(ColorA.y*0.5)*2.0)*exp2(ColorA.z);
+        return float4(saturate(rgb),src.a);
+    }
+    if(Operation==40) // Image-space UV transform, center pivot
+    {
+        float2 p=(uv-0.5)/max(ColorA.xy,float2(0.01,0.01));
+        float angle=Amount*0.01745329252;
+        float sn=sin(angle),cs=cos(angle);
+        float2 transformed=float2(cs*p.x-sn*p.y,sn*p.x+cs*p.y)+0.5+ColorA.zw;
+        transformed=Strength>0.5?frac(transformed):saturate(transformed);
+        return Input.SampleLevel(SamplerStates_Linear_Clamp,transformed,0);
+    }
+    if(Operation==41) // Pixelate in output pixel coordinates
+    {
+        float block=max(1.0,round(Amount));
+        float2 sampleUV=(floor(uv*dim/block)+0.5)*block/dim;
+        return Input.SampleLevel(SamplerStates_Linear_Clamp,saturate(sampleUV),0);
+    }
+    if(Operation==42) // Four-by-four ordered Bayer threshold, pixel-stable across tiles
+    {
+        int2 ip=(int2)floor(uv*dim);
+        int x=ip.x&3,y=ip.y&3;
+        int bayer = y==0 ? (x==0?0:(x==1?8:(x==2?2:10)))
+                  : y==1 ? (x==0?12:(x==1?4:(x==2?14:6)))
+                  : y==2 ? (x==0?3:(x==1?11:(x==2?1:9)))
+                         : (x==0?15:(x==1?7:(x==2?13:5)));
+        float levels=max(2.0,round(Amount));
+        float n=((float)bayer+0.5)/16.0-0.5;
+        float3 rgb=Strength>0.5?val.xxx:src.rgb;
+        float3 quantized=floor(saturate(rgb)*(levels-1.0)+n+0.5)/(levels-1.0);
+        return float4(saturate(quantized),src.a);
+    }
+    if(Operation==43) // Color key: preserve original RGB, modulate alpha
+    {
+        float dist=length(src.rgb-ColorA.rgb)/1.73205080757;
+        float keep=smoothstep(Threshold,max(Threshold+0.00001,Threshold+Radius),dist);
+        if(Strength>0.5) keep=1.0-keep;
+        return float4(src.rgb,src.a*keep);
+    }
+    if(Operation==44) // Channel Shuffle, explicitly defined constant and luminance sources
+    {
+        int4 c=clamp((int4)round(ColorA),0,6);
+        float4 outColor=0;
+        [unroll] for(int k=0;k<4;k++)
+        {
+            int idx=c[k];
+            outColor[k]=idx==4?val:(idx==5?0.0:(idx==6?1.0:src[idx]));
+        }
+        return outColor;
+    }
+    if(Operation==45) // Two-input component-wise image arithmetic, scalar strength applied to B
+    {
+        float4 b=InputB.SampleLevel(SamplerStates_Linear_Clamp,uv,0);
+        int mode=clamp((int)round(Amount),0,9);
+        float4 rhs=b*Strength;
+        float4 result=src;
+        if(mode==0) result=src+rhs;
+        else if(mode==1) result=src-rhs;
+        else if(mode==2) result=src*rhs;
+        else if(mode==3) result=src/(max(abs(rhs),0.00001)*lerp(-1.0,1.0,step(0.0,rhs)));
+        else if(mode==4) result=min(src,rhs);
+        else if(mode==5) result=max(src,rhs);
+        else if(mode==6) result=pow(max(src,0.0),max(rhs,0.00001));
+        else if(mode==7) result=abs(src-rhs);
+        else if(mode==8) // Strict component-wise greater-than: equality must be false.
+            result=float4(src.r>rhs.r ? 1.0 : 0.0, src.g>rhs.g ? 1.0 : 0.0, src.b>rhs.b ? 1.0 : 0.0, src.a>rhs.a ? 1.0 : 0.0);
+        else // Strict component-wise less-than: equality must also be false.
+            result=float4(src.r<rhs.r ? 1.0 : 0.0, src.g<rhs.g ? 1.0 : 0.0, src.b<rhs.b ? 1.0 : 0.0, src.a<rhs.a ? 1.0 : 0.0);
+        return result; // Preserve HDR, signed values and exact arithmetic results.
+    }
+    if(Operation==46) // Conditional select, mask supplied through InputC
+    {
+        float4 b=InputB.SampleLevel(SamplerStates_Linear_Clamp,uv,0);
+        float mask=InputC.SampleLevel(SamplerStates_Linear_Clamp,uv,0).r;
+        float m=Radius<0.00001?step(Threshold,mask):smoothstep(Threshold-Radius*0.5,Threshold+Radius*0.5,mask);
+        return lerp(src,b,m);
+    }
+    if(Operation==47) // Two-color linear interpolation across chosen input luminance range
+    {
+        float t=saturate((val-Threshold)/max(0.0001,Amount-Threshold));
+        return float4(lerp(ColorA.rgb,ColorB.rgb,t),src.a*lerp(ColorA.a,ColorB.a,t));
+    }
+    if(Operation==48) // Monotonic radial lens-style coordinate remap
+    {
+        float2 p=uv-ColorA.xy;
+        float r2=dot(p,p)*2.0;
+        float2 warped=ColorA.xy+p*(1.0+Strength*r2);
+        return Input.SampleLevel(SamplerStates_Linear_Clamp,saturate(warped),0);
+    }
+    if(Operation==49) // Union of three RGB color masks; distance normalized to [0,1]
+    {
+        float d=min(length(src.rgb-ColorA.rgb),min(length(src.rgb-ColorB.rgb),length(src.rgb-ColorC.rgb)))/1.73205080757;
+        float m=1.0-smoothstep(Threshold,max(Threshold+0.00001,Threshold+Radius),d);
+        return float4(m,m,m,1.0);
+    }
+
+    if(Operation==50) // Unary math, RGB only; explicit safe domains
+    {
+        int mode=clamp((int)round(Amount),0,14);
+        float3 x=src.rgb;
+        float3 r=x;
+        if(mode==0) r=abs(x);
+        else if(mode==1) r=-x;
+        else if(mode==2) r=(1.0/max(abs(x),float3(0.00001,0.00001,0.00001)))*lerp(-1.0,1.0,step(0.0,x));
+        else if(mode==3) r=x*x;
+        else if(mode==4) r=sqrt(max(x,0.0));
+        else if(mode==5) r=exp(clamp(x,-30.0,30.0));
+        else if(mode==6) r=log(max(x,0.00001));
+        else if(mode==7) r=sin(x);
+        else if(mode==8) r=cos(x);
+        else if(mode==9) r=floor(x);
+        else if(mode==10) r=ceil(x);
+        else if(mode==11) r=frac(x);
+        else if(mode==12) r=sign(x);
+        else if(mode==13) r=floor(x+0.5);
+        else // Power: clamp near zero for negative exponents, leave zero^positive == 0
+        {
+            float3 baseValue = Strength < 0.0 ? max(x,0.00001) : max(x,0.0);
+            r = pow(baseValue,Strength);
+        }
+        // Raw preserves signed/unbounded values for HDR workflows. Ordinary LDR previews clamp.
+        int encoding=clamp((int)round(ColorA.x),0,2);
+        if(encoding==1) r=r*0.5+0.5;
+        else if(encoding==2) r=abs(r);
+        return float4(r,src.a);
+    }
+    if(Operation==51) // Range Map: input and output interval endpoints are separate
+    {
+        float lo=ColorA.x, hi=ColorA.y;
+        float denom=hi-lo;
+        denom=abs(denom)<0.00001?(denom<0.0?-0.00001:0.00001):denom;
+        float3 t=(src.rgb-lo)/denom;
+        if(Strength>0.5) t=saturate(t);
+        return float4(lerp(ColorA.z,ColorA.w,t),src.a);
+    }
+    if(Operation==52) // Smoothstep mask from luminance, supports inverted endpoints
+    {
+        float low=min(Threshold,Amount),high=max(Threshold,Amount);
+        float m=smoothstep(low,max(low+0.00001,high),val);
+        if(Threshold>Amount) m=1.0-m;
+        if(Strength>0.5) m=1.0-m;
+        return float4(m,m,m,src.a);
+    }
+    if(Operation==53) // Vector math on RGB, preserve alpha
+    {
+        float3 a=src.rgb, b=InputB.SampleLevel(SamplerStates_Linear_Clamp,uv,0).rgb;
+        if(Strength>0.5) { a=a/max(length(a),0.00001); b=b/max(length(b),0.00001); }
+        int mode=clamp((int)round(Amount),0,5);
+        float3 r=0;
+        if(mode==0) { float v=dot(a,b); r=float3(v,v,v); }
+        else if(mode==1) { float v=length(a-b); r=float3(v,v,v); }
+        else if(mode==2) { float v=length(a); r=float3(v,v,v); }
+        else if(mode==3) r=a/max(length(a),0.00001);
+        else if(mode==4) r=cross(a,b);
+        else // Reflect incident A about normal B, with a zero-normal safe fallback.
+        {
+            float lenB=length(b);
+            float3 n=lenB>0.00001 ? b/lenB : float3(0.0,0.0,0.0);
+            r=a-2.0*dot(a,n)*n;
+        }
+        int encoding=clamp((int)round(ColorA.x),0,2);
+        if(encoding==1) r=r*0.5+0.5;
+        else if(encoding==2) r=abs(r);
+        return float4(r,src.a);
+    }
+    if(Operation==54) // Binary mask algebra; output has opaque alpha
+    {
+        float4 other=InputB.SampleLevel(SamplerStates_Linear_Clamp,uv,0);
+        float a=saturate(Strength>0.5?val:src.r);
+        float b=saturate(Strength>0.5?Luma(other.rgb):other.r);
+        int mode=clamp((int)round(Amount),0,7);
+        float v=0.0;
+        if(mode==0) v=max(a,b);
+        else if(mode==1) v=min(a,b);
+        else if(mode==2) v=max(0.0,a-b);
+        else if(mode==3) v=abs(a-b);
+        else if(mode==4) v=saturate(a+b);
+        else if(mode==5) v=a*b;
+        else if(mode==6) v=1.0-(1.0-a)*(1.0-b);
+        else v=a<0.5?(2.0*a*b):(1.0-2.0*(1.0-a)*(1.0-b));
+        return float4(v,v,v,1.0);
+    }
+    if(Operation==55) // Polar image remapping, angle and radius coordinate fields
+    {
+        float2 p=uv-ColorA.xy;
+        float angle=atan2(p.y,p.x)/(2.0*3.141592653589793)+0.5+ColorA.z/360.0;
+        float radius=length(p)*max(0.0001,ColorA.w)*1.41421356237;
+        float2 sampleUV=float2(angle,radius);
+        sampleUV=Strength>0.5?frac(sampleUV):saturate(sampleUV);
+        return Input.SampleLevel(SamplerStates_Linear_Clamp,sampleUV,0);
+    }
+
+    if(Operation==56) // Explicit per-channel color conversion; alpha passes through.
+    {
+        float3 c=Strength>0.5?saturate(src.rgb):src.rgb;
+        int m=clamp((int)round(Amount),0,5);
+        if(m==0) c=PrismSRGBEncode(c);
+        else if(m==1) c=PrismSRGBDecode(c);
+        else if(m==2) c=PrismRGBToHSV(c);
+        else if(m==3) c=PrismHSVToRGB(c);
+        else if(m==4) c=PrismRGBToHSL(c);
+        else c=PrismHSLToRGB(c);
+        return float4(c,src.a);
+    }
+    if(Operation==57) // Extended component-wise arithmetic; A alpha is unchanged.
+    {
+        float3 b=InputB.SampleLevel(SamplerStates_Linear_Clamp,uv,0).rgb;
+        float3 a=src.rgb, r=0.0;
+        float3 safeB=lerp(-max(abs(b),Threshold),max(abs(b),Threshold),step(0.0,b));
+        int m=clamp((int)round(Amount),0,9);
+        if(m==0) r=a-floor(a/safeB)*safeB;
+        else if(m==1) r=atan2(a,b);
+        else if(m==2) r=step(b,a);
+        else if(m==3) r=abs(a-b);
+        else if(m==4) r=(a+b)*0.5;
+        else if(m==5) r=sqrt(max(a*b,0.0));
+        else if(m==6) r=sign(a)*pow(max(abs(a),0.000001),b);
+        else if(m==7) r=sqrt(a*a+b*b);
+        else if(m==8) r=float3(abs(a.r-b.r)<Threshold,abs(a.g-b.g)<Threshold,abs(a.b-b.b)<Threshold);
+        else r=float3(abs(a.r-b.r)>=Threshold,abs(a.g-b.g)>=Threshold,abs(a.b-b.b)>=Threshold);
+        return float4(r,src.a);
+    }
+    if(Operation==58) // Distance to authored color; grayscale mask, opaque output.
+    {
+        float d=0.0;
+        int mode=clamp((int)round(Amount),0,2);
+        if(mode==0) d=length(src.rgb-ColorA.rgb)/1.73205080757;
+        else if(mode==1) d=max(abs(src.r-ColorA.r),max(abs(src.g-ColorA.g),abs(src.b-ColorA.b)));
+        else
+        {
+            float3 a=PrismRGBToHSV(saturate(src.rgb)), b=PrismRGBToHSV(saturate(ColorA.rgb));
+            float hueDist=min(abs(a.x-b.x),1.0-abs(a.x-b.x))*2.0;
+            d=length(float3(hueDist,a.y-b.y,a.z-b.z))/1.73205080757;
+        }
+        float mask=1.0-smoothstep(Threshold,max(Threshold+0.00001,Threshold+Radius),d);
+        if(Strength>0.5) mask=1.0-mask;
+        return float4(mask,mask,mask,1.0);
+    }
+    if(Operation==59) // Flow field RG values encode signed offset in pixel units.
+    {
+        float2 field=InputB.SampleLevel(SamplerStates_Linear_Clamp,uv,0).rg;
+        float2 disp=(field-0.5)*2.0*Strength*px;
+        float2 loc=uv+disp;
+        loc=Amount>0.5?frac(loc):saturate(loc);
+        if(Threshold>0.5)
+        {
+            uint w=1, h=1;
+            Input.GetDimensions(w,h);
+            int2 pixel=clamp(int2(floor(loc*float2(w,h))),int2(0,0),int2(max(1u,w)-1u,max(1u,h)-1u));
+            return Input.Load(int3(pixel,0));
+        }
+        return Input.SampleLevel(SamplerStates_Linear_Clamp,loc,0);
+    }
+    if(Operation==60) // UV test fields: R=x or angle, G=y or radius.
+    {
+        int m=clamp((int)round(Amount),0,4);
+        float2 centered=(uv-ColorA.xy)*ColorA.z;
+        float radius=length(centered);
+        float angle=frac(atan2(centered.y,centered.x)/(2.0*3.141592653589793)+0.5);
+        if(m==0) return float4(uv.x,uv.y,0.0,1.0);
+        if(m==1) return float4(centered.x,centered.y,0.0,1.0);
+        if(m==2) return float4(radius,radius,radius,1.0);
+        if(m==3) return float4(angle,angle,angle,1.0);
+        return float4(angle,radius,0.0,1.0);
+    }
+    if(Operation==61) // Alpha63 Slope Blur: walk down the height gradient and average source samples.
+    {
+        // Input is the color image, InputB is the height field. A flat field is an identity.
+        int steps=clamp((int)round(Amount),1,8);
+        float2 pos=uv;
+        float4 accumulated=src;
+        [loop] for(int i=0;i<8;i++)
+        {
+            if(i>=steps) break;
+            float heightL=Luma(InputB.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos-float2(px.x,0)),0).rgb);
+            float heightR=Luma(InputB.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos+float2(px.x,0)),0).rgb);
+            float heightU=Luma(InputB.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos-float2(0,px.y)),0).rgb);
+            float heightD=Luma(InputB.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos+float2(0,px.y)),0).rgb);
+            float2 slope=float2(heightR-heightL,heightD-heightU);
+            float slopeLength=length(slope);
+            if(slopeLength<0.000001) { accumulated+=Input.SampleLevel(SamplerStates_Linear_Clamp,pos,0); continue; }
+            pos-=slope/max(slopeLength,0.000001)*px*(Strength/steps)*saturate(slopeLength*Radius);
+            pos=Threshold>0.5?frac(pos):saturate(pos);
+            accumulated+=Input.SampleLevel(SamplerStates_Linear_Clamp,pos,0);
+        }
+        return accumulated/(steps+1.0);
     }
     return src;
 }
