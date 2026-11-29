@@ -94,7 +94,7 @@ FVector2f PrismGPUReference::VectorWarpUV(const FVector2f& UV, const FVector2f& 
     const float Strength = FMath::Clamp(StrengthPixels, -1024.f, 1024.f);
     const FVector2f D = (Field - FVector2f(0.5f, 0.5f)) * (2.f * Strength);
     FVector2f P = UV + FVector2f(D.X / FMath::Max(Resolution.X, 1.f), D.Y / FMath::Max(Resolution.Y, 1.f));
-    if (bRepeat) P = FVector2f(FMath::Frac(P.X), FMath::Frac(P.Y));
+    if (bRepeat) P = FVector2f(P.X - FMath::FloorToFloat(P.X), P.Y - FMath::FloorToFloat(P.Y));
     else P = FVector2f(FMath::Clamp(P.X, 0.f, 1.f), FMath::Clamp(P.Y, 0.f, 1.f));
     return P;
 }

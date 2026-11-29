@@ -91,8 +91,110 @@ float PrismShape(float2 p,int kind,float2 cell)
     return (1.0-step(0.15,min(a.x,a.y)))*(1.0-step(0.5,max(a.x,a.y)));
 }
 
+
+// Alpha67: one implementation for production TextureGraph dispatch and direct GPU numeric testing.
+float4 PrismEvaluateUnaryMath(float4 src, float Amount, float Strength, float EncodingValue)
+{
+        int mode=clamp((int)round(Amount),0,14);
+        float3 x=src.rgb;
+        float3 r=x;
+        if(mode==0) r=abs(x);
+        else if(mode==1) r=-x;
+        else if(mode==2) r=(1.0/max(abs(x),float3(0.00001,0.00001,0.00001)))*lerp(-1.0,1.0,step(0.0,x));
+        else if(mode==3) r=x*x;
+        else if(mode==4) r=sqrt(max(x,0.0));
+        else if(mode==5) r=exp(clamp(x,-30.0,30.0));
+        else if(mode==6) r=log(max(x,0.00001));
+        else if(mode==7) r=sin(x);
+        else if(mode==8) r=cos(x);
+        else if(mode==9) r=floor(x);
+        else if(mode==10) r=ceil(x);
+        else if(mode==11) r=frac(x);
+        else if(mode==12) r=sign(x);
+        else if(mode==13) r=floor(x+0.5);
+        else // Power: clamp near zero for negative exponents, leave zero^positive == 0
+        {
+            float3 baseValue = Strength < 0.0 ? max(x,0.00001) : max(x,0.0);
+            r = pow(baseValue,Strength);
+        }
+        // Raw preserves signed/unbounded values for HDR workflows. Ordinary LDR previews clamp.
+        int encoding=clamp((int)round(EncodingValue),0,2);
+        if(encoding==1) r=r*0.5+0.5;
+        else if(encoding==2) r=abs(r);
+        return float4(r,src.a);
+}
+
+
+// Alpha68: GPU validation and production operations share these exact calculations.
+float4 PrismEvaluateColorDistanceMask(float4 src, float4 target, float metric, float tolerance, float softness, float invertMask)
+{
+    float d=0.0;
+    int mode=clamp((int)round(metric),0,2);
+    if(mode==0) d=length(src.rgb-target.rgb)/1.73205080757;
+    else if(mode==1) d=max(abs(src.r-target.r),max(abs(src.g-target.g),abs(src.b-target.b)));
+    else
+    {
+        float3 a=PrismRGBToHSV(saturate(src.rgb)), b=PrismRGBToHSV(saturate(target.rgb));
+        float hueDist=min(abs(a.x-b.x),1.0-abs(a.x-b.x))*2.0;
+        d=length(float3(hueDist,a.y-b.y,a.z-b.z))/1.73205080757;
+    }
+    float mask=1.0-smoothstep(tolerance,max(tolerance+0.00001,tolerance+softness),d);
+    if(invertMask>0.5) mask=1.0-mask;
+    return float4(mask,mask,mask,1.0);
+}
+float2 PrismEvaluateVectorWarpUV(float2 uv, float2 field, float2 px, float strengthPixels, float repeatMode)
+{
+    float2 loc=uv+(field-0.5)*2.0*strengthPixels*px;
+    return repeatMode>0.5?frac(loc):saturate(loc);
+}
+float2 PrismEvaluateSlopeBlurStepUV(float2 pos, float2 slope, float2 px, float strength, float steps, float radius, float repeatMode)
+{
+    float slopeLength=length(slope);
+    if(slopeLength<0.000001) return pos;
+    pos-=slope/max(slopeLength,0.000001)*px*(strength/steps)*saturate(slopeLength*radius);
+    return repeatMode>0.5?frac(pos):saturate(pos);
+}
+
 float Luma(float3 c) { return dot(c,float3(0.2126,0.7152,0.0722)); }
 float Mask(float2 uv) { return Luma(Input.SampleLevel(SamplerStates_Linear_Clamp,uv,0).rgb); }
+// Alpha69: full sampled-image paths are shared by production and direct GPU parity.
+// These are real texture reads, not UV-only mathematical probes.
+float4 PrismEvaluateVectorWarpImage(Texture2D sourceImage, Texture2D flowImage,
+    float2 uv, float2 pixelSize, float strengthPixels, float repeatMode, float nearestMode)
+{
+    float2 field = flowImage.SampleLevel(SamplerStates_Linear_Clamp, uv, 0).rg;
+    float2 loc = PrismEvaluateVectorWarpUV(uv, field, pixelSize, strengthPixels, repeatMode);
+    if (nearestMode > 0.5)
+    {
+        uint w=1, h=1;
+        sourceImage.GetDimensions(w,h);
+        int2 pixel = clamp(int2(floor(loc*float2(w,h))), int2(0,0), int2(max(1u,w)-1u,max(1u,h)-1u));
+        return sourceImage.Load(int3(pixel,0));
+    }
+    return sourceImage.SampleLevel(SamplerStates_Linear_Clamp,loc,0);
+}
+
+float4 PrismEvaluateSlopeBlurImage(Texture2D sourceImage, Texture2D heightImage,
+    float2 uv, float2 px, float strength, float stepCount, float radius, float repeatMode)
+{
+    int steps=clamp((int)round(stepCount),1,8);
+    float2 pos=uv;
+    float4 accumulated=sourceImage.SampleLevel(SamplerStates_Linear_Clamp,uv,0);
+    [loop] for(int i=0;i<8;i++)
+    {
+        if(i>=steps) break;
+        float left=Luma(heightImage.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos-float2(px.x,0)),0).rgb);
+        float right=Luma(heightImage.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos+float2(px.x,0)),0).rgb);
+        float up=Luma(heightImage.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos-float2(0,px.y)),0).rgb);
+        float down=Luma(heightImage.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos+float2(0,px.y)),0).rgb);
+        float2 slope=float2(right-left,down-up);
+        if(length(slope)>=0.000001)
+            pos=PrismEvaluateSlopeBlurStepUV(pos,slope,px,strength,(float)steps,radius,repeatMode);
+        accumulated+=sourceImage.SampleLevel(SamplerStates_Linear_Clamp,pos,0);
+    }
+    return accumulated/(steps+1.0);
+}
+
 float4 FSH_PrismOp(float2 LocalUV:TEXCOORD0):SV_Target0
 {
     float2 uv=TileInfo_fromCurrentTileToLayer(LocalUV);
@@ -645,35 +747,9 @@ float4 FSH_PrismOp(float2 LocalUV:TEXCOORD0):SV_Target0
         return float4(m,m,m,1.0);
     }
 
-    if(Operation==50) // Unary math, RGB only; explicit safe domains
+    if(Operation==50) // Unary math: shared GPU function used by validation shader.
     {
-        int mode=clamp((int)round(Amount),0,14);
-        float3 x=src.rgb;
-        float3 r=x;
-        if(mode==0) r=abs(x);
-        else if(mode==1) r=-x;
-        else if(mode==2) r=(1.0/max(abs(x),float3(0.00001,0.00001,0.00001)))*lerp(-1.0,1.0,step(0.0,x));
-        else if(mode==3) r=x*x;
-        else if(mode==4) r=sqrt(max(x,0.0));
-        else if(mode==5) r=exp(clamp(x,-30.0,30.0));
-        else if(mode==6) r=log(max(x,0.00001));
-        else if(mode==7) r=sin(x);
-        else if(mode==8) r=cos(x);
-        else if(mode==9) r=floor(x);
-        else if(mode==10) r=ceil(x);
-        else if(mode==11) r=frac(x);
-        else if(mode==12) r=sign(x);
-        else if(mode==13) r=floor(x+0.5);
-        else // Power: clamp near zero for negative exponents, leave zero^positive == 0
-        {
-            float3 baseValue = Strength < 0.0 ? max(x,0.00001) : max(x,0.0);
-            r = pow(baseValue,Strength);
-        }
-        // Raw preserves signed/unbounded values for HDR workflows. Ordinary LDR previews clamp.
-        int encoding=clamp((int)round(ColorA.x),0,2);
-        if(encoding==1) r=r*0.5+0.5;
-        else if(encoding==2) r=abs(r);
-        return float4(r,src.a);
+        return PrismEvaluateUnaryMath(src, Amount, Strength, ColorA.x);
     }
     if(Operation==51) // Range Map: input and output interval endpoints are separate
     {
@@ -771,37 +847,10 @@ float4 FSH_PrismOp(float2 LocalUV:TEXCOORD0):SV_Target0
         else r=float3(abs(a.r-b.r)>=Threshold,abs(a.g-b.g)>=Threshold,abs(a.b-b.b)>=Threshold);
         return float4(r,src.a);
     }
-    if(Operation==58) // Distance to authored color; grayscale mask, opaque output.
-    {
-        float d=0.0;
-        int mode=clamp((int)round(Amount),0,2);
-        if(mode==0) d=length(src.rgb-ColorA.rgb)/1.73205080757;
-        else if(mode==1) d=max(abs(src.r-ColorA.r),max(abs(src.g-ColorA.g),abs(src.b-ColorA.b)));
-        else
-        {
-            float3 a=PrismRGBToHSV(saturate(src.rgb)), b=PrismRGBToHSV(saturate(ColorA.rgb));
-            float hueDist=min(abs(a.x-b.x),1.0-abs(a.x-b.x))*2.0;
-            d=length(float3(hueDist,a.y-b.y,a.z-b.z))/1.73205080757;
-        }
-        float mask=1.0-smoothstep(Threshold,max(Threshold+0.00001,Threshold+Radius),d);
-        if(Strength>0.5) mask=1.0-mask;
-        return float4(mask,mask,mask,1.0);
-    }
-    if(Operation==59) // Flow field RG values encode signed offset in pixel units.
-    {
-        float2 field=InputB.SampleLevel(SamplerStates_Linear_Clamp,uv,0).rg;
-        float2 disp=(field-0.5)*2.0*Strength*px;
-        float2 loc=uv+disp;
-        loc=Amount>0.5?frac(loc):saturate(loc);
-        if(Threshold>0.5)
-        {
-            uint w=1, h=1;
-            Input.GetDimensions(w,h);
-            int2 pixel=clamp(int2(floor(loc*float2(w,h))),int2(0,0),int2(max(1u,w)-1u,max(1u,h)-1u));
-            return Input.Load(int3(pixel,0));
-        }
-        return Input.SampleLevel(SamplerStates_Linear_Clamp,loc,0);
-    }
+    if(Operation==58) // Color Distance Mask; shared production/GPU reference implementation.
+        return PrismEvaluateColorDistanceMask(src,ColorA,Amount,Threshold,Radius,Strength);
+    if(Operation==59) // Flow field displacement and real source sampling.
+        return PrismEvaluateVectorWarpImage(Input,InputB,uv,px,Strength,Amount,Threshold);
     if(Operation==60) // UV test fields: R=x or angle, G=y or radius.
     {
         int m=clamp((int)round(Amount),0,4);
@@ -814,27 +863,91 @@ float4 FSH_PrismOp(float2 LocalUV:TEXCOORD0):SV_Target0
         if(m==3) return float4(angle,angle,angle,1.0);
         return float4(angle,radius,0.0,1.0);
     }
-    if(Operation==61) // Alpha63 Slope Blur: walk down the height gradient and average source samples.
-    {
-        // Input is the color image, InputB is the height field. A flat field is an identity.
-        int steps=clamp((int)round(Amount),1,8);
-        float2 pos=uv;
-        float4 accumulated=src;
-        [loop] for(int i=0;i<8;i++)
-        {
-            if(i>=steps) break;
-            float heightL=Luma(InputB.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos-float2(px.x,0)),0).rgb);
-            float heightR=Luma(InputB.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos+float2(px.x,0)),0).rgb);
-            float heightU=Luma(InputB.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos-float2(0,px.y)),0).rgb);
-            float heightD=Luma(InputB.SampleLevel(SamplerStates_Linear_Clamp,saturate(pos+float2(0,px.y)),0).rgb);
-            float2 slope=float2(heightR-heightL,heightD-heightU);
-            float slopeLength=length(slope);
-            if(slopeLength<0.000001) { accumulated+=Input.SampleLevel(SamplerStates_Linear_Clamp,pos,0); continue; }
-            pos-=slope/max(slopeLength,0.000001)*px*(Strength/steps)*saturate(slopeLength*Radius);
-            pos=Threshold>0.5?frac(pos):saturate(pos);
-            accumulated+=Input.SampleLevel(SamplerStates_Linear_Clamp,pos,0);
-        }
-        return accumulated/(steps+1.0);
-    }
+    if(Operation==61) // Shared complete multi-sample slope blur.
+        return PrismEvaluateSlopeBlurImage(Input,InputB,uv,px,Strength,Amount,Radius,Threshold);
     return src;
+}
+
+// Dedicated direct-GPU test entry. Runs the exact same HLSL unary function as the
+// TextureGraph production shader, with a deterministic input rather than a tiled blob.
+// This DOES NOT validate TextureGraph scheduler or tiled-blob completion.
+float4 ValidationSource;
+float ValidationMode;
+float ValidationExponent;
+float ValidationEncoding;
+float4 FSH_PrismUnaryValidationPS(float4 Position: SV_POSITION) : SV_Target0
+{
+    return PrismEvaluateUnaryMath(ValidationSource, ValidationMode, ValidationExponent, ValidationEncoding);
+}
+
+// Alpha68: these direct GPU entries execute exactly the helpers used by production.
+float4 ValidationTarget;
+float4 ValidationUVField; // uv.xy, field.xy
+float4 ValidationOptions; // metric/strength, tolerance/steps, softness/radius, invert/repeat
+float4 ValidationResolution; // dimensions.xy, slope.xy
+float4 FSH_PrismColorDistanceValidationPS(float4 Position: SV_POSITION) : SV_Target0
+{
+    return PrismEvaluateColorDistanceMask(ValidationSource,ValidationTarget,ValidationOptions.x,
+        ValidationOptions.y,ValidationOptions.z,ValidationOptions.w);
+}
+float4 FSH_PrismVectorWarpValidationPS(float4 Position: SV_POSITION) : SV_Target0
+{
+    float2 uv=PrismEvaluateVectorWarpUV(ValidationUVField.xy,ValidationUVField.zw,
+        1.0/max(ValidationResolution.xy,1.0),ValidationOptions.x,ValidationOptions.w);
+    return float4(uv,0.0,1.0);
+}
+float4 FSH_PrismSlopeStepValidationPS(float4 Position: SV_POSITION) : SV_Target0
+{
+    float2 uv=PrismEvaluateSlopeBlurStepUV(ValidationUVField.xy,ValidationResolution.zw,
+        1.0/max(ValidationResolution.xy,1.0),ValidationOptions.x,
+        max(1.0,ValidationOptions.y),ValidationOptions.z,ValidationOptions.w);
+    return float4(uv,0.0,1.0);
+}
+
+// Alpha69 direct-image validation: real GPU-generated input textures and real texture sampling.
+int ValidationFixtureKind;
+int ValidationImageOperation;
+float4 ValidationImageOptions; // strength, count/mode, radius, repeat/nearest
+float4 FSH_PrismImageFixturePS(float4 Position: SV_POSITION) : SV_Target0
+{
+    float2 pixel=floor(Position.xy);
+    float2 size=max(ValidationResolution.xy,1.0);
+    float2 uv=(pixel+0.5)/size;
+    if(ValidationFixtureKind==0) return float4(uv.x,uv.y,0.25,0.75);
+    if(ValidationFixtureKind==1)
+    {
+        float v=fmod(pixel.x+2.0*pixel.y,3.0)/2.0;
+        return float4(v,1.0-v,uv.y,0.25+0.5*v);
+    }
+    if(ValidationFixtureKind==2)
+    {
+        float v=0.6*uv.x+0.2*uv.y;
+        return float4(v,v,v,1.0);
+    }
+    if(ValidationFixtureKind==3) return float4(0.4,0.4,0.4,1.0);
+    if(ValidationFixtureKind==4)
+    {
+        float v=pixel.x<size.x*0.5?0.1:0.9;
+        return float4(v,v,v,1.0);
+    }
+    if(ValidationFixtureKind==5) return float4(0.75,0.25,0.0,1.0);
+    if(ValidationFixtureKind==6)
+        return float4(fmod(pixel.x,2.0)>0.5?1.0:0.0,
+            fmod(pixel.y,2.0)>0.5?1.0:0.0,0.0,1.0);
+    return float4(0.5,0.5,0.0,1.0);
+}
+float4 FSH_PrismImageValidationPS(float4 Position: SV_POSITION) : SV_Target0
+{
+    float2 size=max(ValidationResolution.xy,1.0);
+    float2 uv=(floor(Position.xy)+0.5)/size;
+    float2 px=1.0/size;
+    if(ValidationImageOperation==0)
+        return PrismEvaluateColorDistanceMask(Input.SampleLevel(SamplerStates_Linear_Clamp,uv,0),
+            ValidationTarget,ValidationImageOptions.x,ValidationImageOptions.y,
+            ValidationImageOptions.z,ValidationImageOptions.w);
+    if(ValidationImageOperation==1)
+        return PrismEvaluateVectorWarpImage(Input,InputB,uv,px,
+            ValidationImageOptions.x,ValidationImageOptions.w,ValidationImageOptions.y);
+    return PrismEvaluateSlopeBlurImage(Input,InputB,uv,px,
+        ValidationImageOptions.x,ValidationImageOptions.y,ValidationImageOptions.z,ValidationImageOptions.w);
 }
