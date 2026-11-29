@@ -33,7 +33,12 @@ namespace Prism70Native
         OutPixels.Reset();
         OutSize = FIntPoint::ZeroValue;
         OutDiagnostic.Reset();
-        UTextureGraph* Asset = NewObject<UTextureGraph>(GetTransientPackage());
+        // Use a valid package path for the native output naming and filename checks.
+        // RF_Transient prevents fixture assets being saved to project content.
+        static int32 FixtureSerial = 0;
+        const FString PackagePath = FString::Printf(TEXT("/Game/PrismAutomation/NativeRender_%d"), ++FixtureSerial);
+        UPackage* FixturePackage = CreatePackage(*PackagePath);
+        UTextureGraph* Asset = NewObject<UTextureGraph>(FixturePackage, TEXT("PrismNativeGraph"), RF_Transient);
         if (!Asset) { OutDiagnostic = TEXT("Unable to allocate TextureGraph"); return false; }
         // Render tasks need this graph alive until all output blobs are finalized.
         Asset->AddToRoot();
@@ -63,6 +68,10 @@ namespace Prism70Native
         {
             OutDiagnostic = TEXT("Native CreateExpressionNode failed"); return false;
         }
+        // Name the native output explicitly; the engine validates the name when
+        // resolving output filenames, even when the graph is test-only.
+        if (UTG_Expression_Output* OutputExpression = Cast<UTG_Expression_Output>(Output->GetExpression()))
+            OutputExpression->SetTitleName(FName(TEXT("PrismNativeResult")));
         if (!Connect(*Graph, *Source, *Effect, TEXT("Input")) ||
             (Second && !Connect(*Graph, *Effect, *Second, TEXT("Input"))) ||
             !Connect(*Graph, Second ? *Second : *Effect, *Output, TEXT("Source")))
@@ -72,6 +81,11 @@ namespace Prism70Native
         if (Operation == EOperation::Warp || Operation == EOperation::SlopeBlur)
         {
             UTG_Node* Field = Graph->CreateExpressionNode(UPrismExpression_CoordinateField::StaticClass());
+            if (Field && Operation == EOperation::SlopeBlur)
+            {
+                if (auto* Height = Cast<UPrismExpression_CoordinateField>(Field->GetExpression()))
+                    Height->Mode = EPrismCoordinateMode::Radial;
+            }
             if (!Field || !Connect(*Graph, *Field, *Effect, TEXT("InputB")))
             {
                 OutDiagnostic = TEXT("Native secondary image edge could not be connected"); return false;
@@ -99,7 +113,10 @@ namespace Prism70Native
             if (!E) return false;
             E->StrengthPixels = Parameter;
             E->Samples = 4;
-            E->SlopeSensitivity = 4.f;
+            // The old UV ramp was sub-texel after finite-precision output
+            // quantization. A radial field plus full sensitivity produces a
+            // measurable gradient-driven change in the native output.
+            E->SlopeSensitivity = 128.f;
         }
         else
         {
@@ -237,7 +254,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism70NativeSlope,
 bool FPrism70NativeSlope::RunTest(const FString&)
 {
     return Prism70Native::Compare(*this, Prism70Native::EOperation::SlopeBlur,
-        TEXT("SlopeBlur"), 0.f, 32.f, 0.005f);
+        TEXT("SlopeBlur"), 0.f, 128.f, 0.003f);
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPrism70NativeUnary,
     "Prism.Integration.NativeRender.UnaryMathOutput",
